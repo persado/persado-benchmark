@@ -372,6 +372,7 @@ class FakePersado(BaseHTTPRequestHandler):
     throttle_code = "rate_limited"
     reverse = False                # answer with the results in reverse order
     delay = 0.0                    # seconds to sit on a request before answering
+    codes = []                     # 429 codes to answer with first, in this order
 
     def _send(self, code, payload, headers=()):
         body = json.dumps(payload).encode()
@@ -391,6 +392,10 @@ class FakePersado(BaseHTTPRequestHandler):
         FakePersado.requests.append((dict(self.headers), body, self.path))
         if FakePersado.delay:
             time.sleep(FakePersado.delay)
+        if FakePersado.codes and self.path == "/v1/performance":
+            code = FakePersado.codes.pop(0)
+            return self._send(429, {"error": {"code": code, "message": code}},
+                              [("Retry-After", "0")] if code == "rate_limited" else [])
         if self.path != "/v1/performance":
             return self._send(404, {"error": {"code": "not_found"}})
         if FakePersado.throttle > 0:
@@ -424,7 +429,7 @@ class PersadoClient(unittest.TestCase):
         os.environ["NO_PROXY"] = os.environ["no_proxy"] = "127.0.0.1,localhost"
         FakePersado.requests, FakePersado.throttle = [], 0
         FakePersado.throttle_code, FakePersado.reverse = "rate_limited", False
-        FakePersado.delay = 0.0
+        FakePersado.delay, FakePersado.codes = 0.0, []
         scorers.RATE_LIMIT.clear()
         self.server = HTTPServer(("127.0.0.1", 0), FakePersado)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -546,7 +551,7 @@ class PersadoClient(unittest.TestCase):
             s.score(self.one_variant("hi"))
         self.assertIn("429", str(cm.exception))
         self.assertIn("rate_limited", str(cm.exception))
-        self.assertIn("--concurrency 1", str(cm.exception))
+        self.assertIn("lower --concurrency", str(cm.exception))
 
     def test_an_exhausted_quota_is_not_retried(self):
         """quota_exhausted has no Retry-After: waiting cannot help, so do not wait."""
@@ -698,6 +703,65 @@ class PersadoClient(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(sorted(b["account"]["name"] for _, b, _ in FakePersado.requests),
                          ["Acme Bank", "Flag Brand"])
+
+    def test_overlapping_pauses_are_counted_as_the_time_they_cost(self):
+        """Workers hitting the limit together share one window; the run lost
+        that window's length, not the length once per worker."""
+        t = scorers._Throttle()
+        t.hold(10)
+        t.hold(4)                  # inside the running window: costs nothing more
+        t.hold(12)                 # reaches past it by about 2s
+        self.assertEqual(t.stats()["responses"], 3)
+        self.assertAlmostEqual(t.stats()["paused_seconds"], 12, places=0)
+
+    def test_a_run_records_how_often_it_was_rate_limited(self):
+        """A run that met the limit used to say nothing about it: 145 seconds
+        of a stopped run went unexplained."""
+        FakePersado.codes = ["rate_limited", "rate_limited"]
+        code, out = self.run_cli(self.brand_file(["Acme Bank", "Acme Bank"]),
+                                 "--concurrency", "1")
+        self.assertEqual(code, 0)
+        meta = json.loads((out / "results.json").read_text())["meta"]
+        self.assertEqual(meta["rate_limited"], {"responses": 2, "paused_seconds": 0})
+        self.assertIn("rate limited 2×", (out / "report.md").read_text())
+
+    def test_a_run_never_rate_limited_says_so_quietly(self):
+        code, out = self.run_cli(self.brand_file(["Acme Bank"]))
+        meta = json.loads((out / "results.json").read_text())["meta"]
+        self.assertEqual(meta["rate_limited"], {"responses": 0, "paused_seconds": 0})
+        self.assertNotIn("rate limited", (out / "report.md").read_text())
+
+    def test_a_run_stopped_by_the_quota_still_reports_its_pauses(self):
+        """The incident: rate limited first, then out of quota. Both are told."""
+        import contextlib
+        import io
+        FakePersado.codes = ["rate_limited", "quota_exhausted"]
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code, out = self.run_cli(self.brand_file(["Acme Bank"]), "--concurrency", "1")
+        self.assertEqual(code, 2)
+        self.assertIn("Rate limited 1 time(s)", err.getvalue())
+        self.assertIn("quota_exhausted", err.getvalue())
+        self.assertIn("Nothing was cached (--no-cache)", err.getvalue())
+
+    def test_the_quota_message_says_what_was_cached(self):
+        """It used to say scores were cached even under --no-cache."""
+        import contextlib
+        import io
+        FakePersado.throttle, FakePersado.throttle_code = 100, "quota_exhausted"
+        env = {k: os.environ.get(k) for k in ("PERSADO_API_KEY", "PERSADO_API_URL")}
+        os.environ["PERSADO_API_KEY"], os.environ["PERSADO_API_URL"] = "k", self.url
+        err = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(err):
+                code = main(["run", self.brand_file(["Acme Bank"]), "--scorer", "persado",
+                             "--concurrency", "1", "--cache-dir", tempfile.mkdtemp(),
+                             "--out", os.path.join(tempfile.mkdtemp(), "run")])
+        finally:
+            for k, v in env.items():
+                os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+        self.assertEqual(code, 2)
+        self.assertIn("Scores already received are cached", err.getvalue())
 
     def test_two_brands_do_not_share_a_cached_score(self):
         from persado_benchmark.data import BlindExperiment, Variant

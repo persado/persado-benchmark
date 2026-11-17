@@ -117,4 +117,7 @@ verified.
   and the run stops rather than being refused on every remaining test. Scores
   already received are in the cache.
 
-Until you know your key's bucket sizes, run with `--concurrency 1`.
+Runs make 4 calls at a time by default (`--concurrency`). A `rate_limited`
+answer slows a run down rather than failing it, since every worker waits it
+out together. If a run keeps meeting `rate_limited`, or ends with tests failed
+on `429`, lower `--concurrency` to match your key's bucket.

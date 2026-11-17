@@ -60,7 +60,10 @@ def render(result: dict, meta: dict, markdown: bool = False) -> str:
     bits = [b for b in (meta.get("source"), meta.get("metric") and f"outcome: {meta['metric']}",
                         meta.get("runs") and f"{meta['runs']} runs per scorer",
                         meta.get("concurrency")
-                        and f"{meta['concurrency']} calls at a time") if b]
+                        and f"{meta['concurrency']} calls at a time",
+                        (meta.get("rate_limited") or {}).get("responses")
+                        and f"rate limited {meta['rate_limited']['responses']:,}× "
+                            f"({meta['rate_limited']['paused_seconds']:g}s paused)") if b]
     if bits:
         info.append("Data:                " + " · ".join(bits))
     if meta.get("accounts"):

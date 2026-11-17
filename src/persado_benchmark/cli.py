@@ -121,6 +121,7 @@ def _meta(ds: Dataset, lock, failures, runs, args=None, **extra) -> dict:
             "accounts": ds.accounts,
             "lock": lock, "set_aside": dict(ds.set_aside), "runs": runs if runs > 1 else None,
             "concurrency": _concurrency(args) if args is not None else None,
+            "rate_limited": _rate_limited(args) if args is not None else None,
             "failures": {n: (len(f), next(iter(f.values()))[:300])
                          for n, f in failures.items() if f}}
     meta.update(extra)
@@ -162,11 +163,38 @@ def _require_brand(ds: Dataset, scorer_list):
             f"account column.")
 
 
+def _rate_limited(args) -> Optional[dict]:
+    """How often the API said rate_limited during scoring, and the time it cost.
+
+    Recorded beside the concurrency because the two answer one question: was
+    the run paced right for the key? A run with no network scorer has no
+    pacing, and records nothing.
+    """
+    return getattr(args, "rate_limited", None) if getattr(args, "network", False) else None
+
+
 def _score_and_lock(ds: Dataset, scorer_list, args, out: Path, extra: dict):
     args.workers_used = {}
-    preds, failures = harness.score_all(ds.experiments, scorer_list, args.runs,
-                                        args.concurrency,
-                                        workers_used=args.workers_used)
+    args.network = any(getattr(s, "inner", s).cacheable for s in scorer_list)
+    sc.RATE_LIMIT.reset()
+    try:
+        preds, failures = harness.score_all(ds.experiments, scorer_list, args.runs,
+                                            args.concurrency,
+                                            workers_used=args.workers_used)
+    except sc.QuotaExhausted as e:
+        cached = not getattr(args, "no_cache", True)
+        tail = ("Scores already received are cached, so a rerun with a key that has "
+                "run units left does not pay for them again." if cached else
+                "Nothing was cached (--no-cache), so a rerun pays for every test again.")
+        raise sc.QuotaExhausted(f"{e} {tail}") from None
+    finally:
+        # Printed even when scoring fails: a run stopped by the quota or the
+        # rate limit is exactly the one whose pacing needs explaining.
+        args.rate_limited = sc.RATE_LIMIT.stats()
+        if args.rate_limited["responses"]:
+            print(f"Rate limited {args.rate_limited['responses']:,} time(s); "
+                  f"the run paused {args.rate_limited['paused_seconds']:g}s in all "
+                  f"at {args.concurrency} calls at a time.", file=sys.stderr)
     lock = harness.write_predictions(out, ds.experiments, preds, extra)
     return preds, failures, lock
 

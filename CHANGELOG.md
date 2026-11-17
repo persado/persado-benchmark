@@ -12,6 +12,14 @@ middle number goes up for any change in what a run does or reports.
   reported as failed instead. A connection that never opened is still retried.
 - A connection dropped after sending used to stop the whole run with an error
   trace. It now fails that one test, with a message saying why.
+- A run now records how often the API answered `rate_limited` and how long it
+  paused for it: printed when scoring ends, even if the run then fails, and
+  stored as `meta.rate_limited` in `results.json` and on the report's data
+  line.
+- The advice for a rate-limited run is to lower `--concurrency`, which stays
+  at 4 by default; it used to be to drop to 1.
+- When the run quota is used up, the message says whether scores already
+  received were cached. It used to say they were even under `--no-cache`.
 
 ## 0.1.0
 

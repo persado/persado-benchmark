@@ -172,6 +172,8 @@ class _Throttle:
     def __init__(self):
         self._lock = threading.Lock()
         self._until = 0.0
+        self.responses = 0          # rate_limited answers since the last reset
+        self.paused = 0.0           # wall-clock seconds the run was held back
 
     def wait(self) -> None:
         while True:
@@ -182,12 +184,31 @@ class _Throttle:
             time.sleep(min(left, 5.0))
 
     def hold(self, seconds: float) -> None:
+        """Hold every worker for ``seconds``, and count it.
+
+        Workers that hit the limit together extend one shared window, so only
+        the part of a hold beyond the window already running is added: the
+        total is time the run actually lost, not that time once per worker.
+        """
         with self._lock:
-            self._until = max(self._until, time.monotonic() + seconds)
+            now = time.monotonic()
+            until = max(self._until, now + seconds)
+            self.paused += until - max(self._until, now)
+            self._until = until
+            self.responses += 1
 
     def clear(self) -> None:
         with self._lock:
             self._until = 0.0
+
+    def reset(self) -> None:
+        """Start a run's count from zero."""
+        with self._lock:
+            self._until, self.responses, self.paused = 0.0, 0, 0.0
+
+    def stats(self) -> dict:
+        with self._lock:
+            return {"responses": self.responses, "paused_seconds": round(self.paused, 1)}
 
 
 #: Shared by every request this process makes to the scoring API.
@@ -224,10 +245,11 @@ def _send(url: str, body, headers: dict, timeout: float = 60,
             if e.code == 429 and _error_code(raw) == "quota_exhausted":
                 # The key's lifetime run budget is spent. Unlike rate_limited
                 # there is no Retry-After, because no amount of waiting helps.
+                # Whether anything was cached is the caller's to say: --no-cache
+                # is decided in the CLI, not here.
                 raise QuotaExhausted(
                     f"HTTP 429 quota_exhausted from {url}: the API key's run quota is "
-                    f"used up, so waiting will not help. Scores already received are "
-                    f"cached; rerun with a key that has run units left.")
+                    f"used up, so waiting will not help.")
             if e.code == 429 and limited < RATE_LIMIT_RETRIES:
                 RATE_LIMIT.hold(_retry_after(e.headers, limited, RATE_LIMIT_BACKOFF_CAP))
                 limited += 1
@@ -236,7 +258,8 @@ def _send(url: str, body, headers: dict, timeout: float = 60,
                 time.sleep(_retry_after(e.headers, attempt, 30.0))
                 attempt += 1
                 continue
-            hint = " — and then run it again with --concurrency 1" if e.code == 429 else ""
+            hint = (" — the key's rate limit outlasted the retries; run it again with a "
+                    "lower --concurrency" if e.code == 429 else "")
             raise ScorerError(f"HTTP {e.code} from {url}: {detail}{hint}")
         except urllib.error.URLError as e:
             # urllib raises URLError while connecting or sending: the server never

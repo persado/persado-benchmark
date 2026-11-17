@@ -287,10 +287,12 @@ records it.
 Brackets are 95% bootstrap intervals that resample whole tests.
 
 `results.json` records how the run was paced: `meta.runs` (repeat scorings per
-message) and `meta.concurrency` (calls in flight at once, `--concurrency`,
-default 4). Only scorers that go over the network are run in parallel, so a run
+message), `meta.concurrency` (calls in flight at once, `--concurrency`,
+default 4) and `meta.rate_limited` (how many times the API answered
+`rate_limited`, and the seconds the run paused for it). Only scorers that go over the network are run in parallel, so a run
 with none records `null`. When a rate limit is what failed a run, the pacing is
-the first thing to look at, and the report prints it beside the data line.
+the first thing to look at, and the report prints it beside the data line:
+lower `--concurrency` and run again.
 
 ## Reading the result fairly
 
