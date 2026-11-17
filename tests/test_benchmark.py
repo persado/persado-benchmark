@@ -371,20 +371,26 @@ class FakePersado(BaseHTTPRequestHandler):
     throttle = 0                   # when > 0, that many POSTs are answered 429 first
     throttle_code = "rate_limited"
     reverse = False                # answer with the results in reverse order
+    delay = 0.0                    # seconds to sit on a request before answering
 
     def _send(self, code, payload, headers=()):
         body = json.dumps(payload).encode()
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json")
-        for k, v in headers:
-            self.send_header(k, v)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            for k, v in headers:
+                self.send_header(k, v)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass                   # the client gave up waiting, as a test intended
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         FakePersado.requests.append((dict(self.headers), body, self.path))
+        if FakePersado.delay:
+            time.sleep(FakePersado.delay)
         if self.path != "/v1/performance":
             return self._send(404, {"error": {"code": "not_found"}})
         if FakePersado.throttle > 0:
@@ -418,6 +424,7 @@ class PersadoClient(unittest.TestCase):
         os.environ["NO_PROXY"] = os.environ["no_proxy"] = "127.0.0.1,localhost"
         FakePersado.requests, FakePersado.throttle = [], 0
         FakePersado.throttle_code, FakePersado.reverse = "rate_limited", False
+        FakePersado.delay = 0.0
         scorers.RATE_LIMIT.clear()
         self.server = HTTPServer(("127.0.0.1", 0), FakePersado)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -571,6 +578,49 @@ class PersadoClient(unittest.TestCase):
         # first refusal is seen, so at most one more than the calls in flight.
         self.assertLessEqual(len(FakePersado.requests), 2)
         self.assertFalse(Path(out, "lock.json").exists())
+
+    def test_a_timeout_after_sending_is_not_retried(self):
+        """The server got the request and may have scored and charged it. It used
+        to be retried five times, each attempt paid for again."""
+        FakePersado.delay = 1.0
+        with self.assertRaises(scorers.ScorerError) as cm:
+            self.client(timeout=0.2).score(self.one_variant("slow"))
+        self.assertEqual(len(FakePersado.requests), 1)
+        self.assertIn("not retried", str(cm.exception))
+
+    def test_a_connection_that_never_opens_is_retried(self):
+        """Nothing reached the server, so nothing was charged: trying again is safe."""
+        import urllib.error
+        from unittest import mock
+        calls = []
+
+        def refuse(*a, **kw):
+            calls.append(1)
+            raise urllib.error.URLError(ConnectionRefusedError("refused"))
+
+        with mock.patch.object(scorers.urllib.request, "urlopen", refuse), \
+                mock.patch.object(scorers.time, "sleep", lambda s: None):
+            with self.assertRaises(scorers.ScorerError) as cm:
+                self.client().score(self.one_variant("hi"))
+        self.assertEqual(len(calls), 6)                  # first try + 5 retries
+        self.assertIn("Could not reach", str(cm.exception))
+
+    def test_a_dropped_response_is_reported_not_crashed(self):
+        """A connection closed after the request was sent used to escape as an
+        uncaught exception and stop the run with a traceback."""
+        import http.client
+        from unittest import mock
+        calls = []
+
+        def drop(*a, **kw):
+            calls.append(1)
+            raise http.client.RemoteDisconnected("closed without response")
+
+        with mock.patch.object(scorers.urllib.request, "urlopen", drop):
+            with self.assertRaises(scorers.ScorerError) as cm:
+                self.client().score(self.one_variant("hi"))
+        self.assertEqual(len(calls), 1)
+        self.assertIn("may have been scored and charged", str(cm.exception))
 
     def test_one_workers_rate_limit_holds_the_others_back(self):
         scorers.RATE_LIMIT.hold(0.4)

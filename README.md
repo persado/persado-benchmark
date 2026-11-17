@@ -327,6 +327,9 @@ What to expect from a run:
 - **A test with more than 10 messages** is split across calls; each message
   is scored on its own, so no score changes.
 - **A missing score is an error**, never read as zero.
+- **A call that times out after it was sent is not retried.** Persado may
+  already have scored and charged it, so a retry could pay twice; the test is
+  reported as failed. A connection that never opened is retried.
 - **Copy with personal data is refused** (`422 sensitive_data_detected`), and
   the run reports it as a scorer error for that test.
 - **`429 rate_limited` is waited out**; **`429 quota_exhausted` stops the run

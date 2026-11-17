@@ -92,6 +92,8 @@ judges, so the harness must see the same whole numbers.
 | 429 | `quota_exhausted`, no `Retry-After` | **stops the run** |
 | 500 | `internal` | retried with backoff |
 | 503 | `unavailable`, `sensitive_data_check_unavailable`, with `Retry-After` | retried |
+| — | no connection (refused, DNS, connect timeout) | retried with backoff: nothing was sent |
+| — | timeout or dropped connection after the request was sent | **not retried**: it may have been scored and charged |
 
 A personal-data refusal "found by the pattern check is not charged to the run
 quota; a refusal found by the language-model check is."

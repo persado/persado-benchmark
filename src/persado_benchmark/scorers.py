@@ -18,6 +18,7 @@ Specs accepted on the command line:
 from __future__ import annotations
 
 import hashlib
+import http.client
 import importlib
 import importlib.util
 import json
@@ -237,12 +238,25 @@ def _send(url: str, body, headers: dict, timeout: float = 60,
                 continue
             hint = " — and then run it again with --concurrency 1" if e.code == 429 else ""
             raise ScorerError(f"HTTP {e.code} from {url}: {detail}{hint}")
-        except (urllib.error.URLError, TimeoutError) as e:
+        except urllib.error.URLError as e:
+            # urllib raises URLError while connecting or sending: the server never
+            # received a whole request, so nothing was scored or charged and
+            # trying again is safe.
             if attempt < retries:
                 time.sleep(min(2 ** attempt, 30))
                 attempt += 1
                 continue
             raise ScorerError(f"Could not reach {url}: {e}")
+        except (OSError, http.client.HTTPException) as e:
+            # Anything else - a timeout waiting for the answer, a dropped or
+            # half-read response - happens after the request was sent. The
+            # server may have scored it, and every call is charged, so a retry
+            # could pay twice. Not retried; nothing is cached, so the test is
+            # scored again only if the run is repeated.
+            raise ScorerError(
+                f"No complete answer from {url} ({type(e).__name__}: {e}). The request "
+                f"was sent and may have been scored and charged, so it was not "
+                f"retried; this test is reported as failed.")
 
 
 def post_json(url: str, body: dict, headers: dict, timeout: float = 60,
