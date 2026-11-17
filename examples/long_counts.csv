@@ -1,0 +1,14 @@
+experiment_id,variant_id,text,unique_clicks,delivered,internal_score
+t-001,A,Your order ships free today,420,20000,0.41
+t-001,B,Free shipping ends at midnight,580,20000,0.62
+t-002,A,We miss you: here's 15% off,280,20000,0.55
+t-002,B,Come back for 15% off,240,20000,0.5
+t-003,A,New arrivals are here,600,20000,0.48
+t-003,B,Be first to see what's new,720,20000,0.47
+t-003,C,Just dropped: the spring edit,660,20000,0.52
+t-004,A,Your basket is waiting,150,10000,0.3
+t-004,B,Still thinking it over? 10% off,260,10000,0.71
+t-005,A,Members get early access,900,30000,0.66
+t-005,B,Early access opens tonight,1080,30000,0.35
+t-006,A,Rate your recent order,500,25000,0.52
+t-006,B,Tell us how we did,505,25000,0.49

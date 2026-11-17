@@ -1,0 +1,541 @@
+"""Turn A/B-test history exported from an ESP / CRM into blind experiments.
+
+The loader produces two things and keeps them apart:
+
+* ``BlindExperiment`` objects - content only. This is all a scorer ever sees.
+* ``outcomes`` - observed results per variant, keyed by experiment and variant id.
+
+Exports differ per platform, so columns are found by alias. Each source preset
+only adds aliases for one platform's export; the default reads a plain
+campaign / message / clicks / delivered table from any tool, and anything can
+be overridden with ``--map field=Column``.
+"""
+from __future__ import annotations
+
+import csv
+import hashlib
+import json
+import re
+from collections import Counter, OrderedDict
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+
+class DataError(Exception):
+    pass
+
+
+def norm(header: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(header).lower())
+
+
+# --------------------------------------------------------------------------- model
+
+@dataclass(frozen=True)
+class Variant:
+    id: str
+    fields: Tuple[Tuple[str, str], ...]  # (("text", "..."), ("preheader", "..."))
+
+    @property
+    def text(self) -> str:
+        return "\n".join(v for _, v in self.fields)
+
+    def as_dict(self) -> Dict[str, str]:
+        return dict(self.fields)
+
+
+@dataclass(frozen=True)
+class BlindExperiment:
+    """What a scorer receives. There is deliberately no outcome attribute."""
+    id: str
+    variants: Tuple[Variant, ...]
+    channel: Optional[str] = None
+    industry: Optional[str] = None
+    account: Optional[str] = None   # brand name, sent to Persado as account.name
+
+
+@dataclass(frozen=True)
+class Outcome:
+    rate: float
+    successes: Optional[float] = None
+    trials: Optional[float] = None
+
+
+@dataclass
+class Dataset:
+    experiments: List[BlindExperiment]
+    outcomes: Dict[str, Dict[str, Outcome]]
+    mapping: Dict[str, str]
+    source: str
+    metric: str
+    layout: str
+    rows_read: int
+    groups_seen: int
+    set_aside: Counter = field(default_factory=Counter)
+    rows: Dict[Tuple[str, str], dict] = field(default_factory=dict)  # raw row per variant
+
+    @property
+    def accounts(self) -> List[str]:
+        """Distinct brands across the run, in first-seen order."""
+        seen = []
+        for e in self.experiments:
+            if e.account and e.account not in seen:
+                seen.append(e.account)
+        return seen
+
+    @property
+    def n_variants(self) -> int:
+        return sum(len(e.variants) for e in self.experiments)
+
+
+def content_hash(experiments: List[BlindExperiment]) -> str:
+    h = hashlib.sha256()
+    for e in sorted(experiments, key=lambda e: e.id):
+        h.update(json.dumps([e.id, [[v.id, v.fields] for v in e.variants]],
+                            ensure_ascii=False, sort_keys=True).encode())
+    return h.hexdigest()
+
+
+def outcomes_hash(outcomes: Dict[str, Dict[str, Outcome]]) -> str:
+    canon = {e: {v: [o.rate, o.successes, o.trials] for v, o in sorted(vs.items())}
+             for e, vs in sorted(outcomes.items())}
+    return hashlib.sha256(json.dumps(canon, sort_keys=True).encode()).hexdigest()
+
+
+# ------------------------------------------------------------------------- aliases
+
+METRICS = {
+    # metric -> (label, successes aliases, rate aliases)
+    "click": ("click rate",
+              ["unique_clicks", "unique_click", "clicks_unique", "unique_email_clicks",
+               "clicked", "clicks", "total_clicks", "responses", "successes"],
+              ["click_rate", "unique_click_rate", "ctr", "click_through_rate",
+               "response_rate", "rate"]),
+    "open": ("open rate",
+             ["unique_opens", "unique_open", "opens_unique", "unique_email_opens",
+              "opened", "opens", "total_opens", "responses", "successes"],
+             ["open_rate", "unique_open_rate", "response_rate", "rate"]),
+    "conversion": ("conversion rate",
+                   ["conversions", "unique_conversions", "orders", "purchases",
+                    "unique_placed_order", "placed_order", "total_purchases",
+                    "responses", "successes"],
+                   ["conversion_rate", "cvr", "placed_order_rate", "purchase_rate",
+                    "response_rate", "rate"]),
+}
+
+BASE_ALIASES = {
+    "experiment": ["experiment_id", "experiment", "ab_test_id", "ab_test", "ab_test_name",
+                   "test_id", "test_name", "test", "campaign_id", "campaign_name", "campaign"],
+    "variant": ["variant_id", "variant", "variant_name", "variation_id", "variation",
+                "variation_name", "version", "message_id", "creative_id"],
+    "text": ["text", "creative", "content", "copy", "message", "marketing_message",
+             "subject_line", "subject", "email_subject"],
+    "preheader": ["preheader", "preview_text", "preview"],
+    "headline": ["headline"],
+    "body": ["body", "body_text", "message_body"],
+    "cta": ["cta", "call_to_action", "button_text"],
+    "delivered": ["delivered", "delivered_impressions", "impressions", "deliveries",
+                  "total_delivered", "messages_delivered",
+                  "successful_deliveries", "number_delivered", "trials"],
+    "sent": ["sent", "sends", "total_sent", "recipients", "total_recipients", "emails_sent",
+             "send_count", "number_sent", "audience_size"],
+    "channel": ["channel", "message_type", "medium"],
+    "account": ["account", "account_name", "brand", "brand_name", "client",
+                "advertiser", "company"],
+    "industry": ["industry", "vertical"],
+}
+
+# Presets add aliases in front of the generic ones. They are starting points built
+# from each platform's commonly exported column names, not a guarantee: exports
+# vary by account and report type. `persado-benchmark inspect` shows what matched.
+SOURCES = {
+    "generic": {"label": "Any tool", "aliases": {}, "export": (
+        "The default. One row per message: campaign, message, unique clicks, delivered. "
+        "`persado-benchmark template` writes a blank file. Persado's model-evaluation "
+        "workbook (.xlsx) and wide files (creative_a, creative_b, response_rate_a, ...) "
+        "are read as they are.")},
+    "salesforce": {"label": "Salesforce Marketing Cloud", "export": (
+        "Tracking > Sends export, or a query on the _Job / Send data views. "
+        "One row per send (JobID). Add the A/B test or campaign name as the "
+        "experiment column."),
+        "aliases": {
+            "experiment": ["ab_test_name", "test_name", "campaign_name", "campaign_id"],
+            "variant": ["job_id", "send_id", "email_name", "email_id"],
+            "text": ["email_subject", "subject"],
+            "delivered": ["number_delivered", "delivered"],
+            "sent": ["number_sent", "number_targeted", "send_count"],
+        }},
+    "klaviyo": {"label": "Klaviyo", "export": (
+        "Analytics > Campaign performance export (CSV) with A/B variations "
+        "included: one row per variation, grouped by campaign."),
+        "aliases": {
+            "experiment": ["campaign_id", "campaign_name"],
+            "variant": ["variant_name", "variation_name", "variant_id", "message_id"],
+            "text": ["subject", "subject_line"],
+            "preheader": ["preview_text"],
+            "delivered": ["successful_deliveries", "delivered"],
+            "sent": ["total_recipients", "recipients"],
+        }},
+    "sailthru": {"label": "Sailthru (Marigold Engage)", "export": (
+        "Campaign summary / blast stats export. A/B variants are separate rows; "
+        "group them with the A/B test or campaign name column."),
+        "aliases": {
+            "experiment": ["ab_test_id", "ab_test", "test_name", "campaign_name", "name"],
+            "variant": ["blast_id", "variant", "segment"],
+            "text": ["subject", "subject_line"],
+            "delivered": ["delivered", "email_count"],
+            "sent": ["sent", "email_count", "count"],
+            "successes_click": ["click_unique", "unique_clicks", "clicks"],
+            "successes_open": ["open_unique", "unique_opens", "opens"],
+            "successes_conversion": ["purch", "purchases", "purchase_count"],
+        }},
+    "braze": {"label": "Braze", "export": (
+        "Campaign analytics CSV export with one row per variation.")
+        , "aliases": {
+            "experiment": ["campaign_id", "campaign_name", "campaign"],
+            "variant": ["variation_name", "variant_name", "variation", "variation_api_id"],
+            "text": ["subject", "title", "message", "body"],
+            "delivered": ["deliveries", "unique_recipients"],
+            "sent": ["sends", "sent"],
+            "successes_conversion": ["primary_conversions", "conversions_a", "conversions"],
+        }},
+    "iterable": {"label": "Iterable", "export": (
+        "Experiments / campaign metrics CSV export, one row per template variation.")
+        , "aliases": {
+            "experiment": ["experiment_id", "experiment_name", "campaign_id", "campaign_name"],
+            "variant": ["template_id", "variation_id", "variation", "template_name"],
+            "text": ["subject", "subject_line", "push_message", "sms_message"],
+            "preheader": ["preheader_text"],
+            "delivered": ["total_emails_delivered", "total_delivered", "delivered"],
+            "sent": ["total_email_sends", "total_sends", "sends"],
+            "successes_click": ["unique_email_clicks", "unique_clicks"],
+            "successes_open": ["unique_email_opens_filtered", "unique_email_opens"],
+            "successes_conversion": ["total_purchases", "unique_purchases", "conversions"],
+        }},
+}
+
+FIELDS = ["experiment", "variant", "text", "preheader", "headline", "body", "cta",
+          "successes", "delivered", "sent", "rate", "channel", "industry", "account"]
+TOUCHPOINTS = ["text", "preheader", "headline", "body", "cta"]
+
+
+def _aliases(source: str, metric: str) -> Dict[str, List[str]]:
+    if source not in SOURCES:
+        raise DataError(f"Unknown source '{source}'. Choose from: {', '.join(SOURCES)}")
+    if metric not in METRICS:
+        raise DataError(f"Unknown metric '{metric}'. Choose from: {', '.join(METRICS)}")
+    extra = SOURCES[source]["aliases"]
+    _, succ, rate = METRICS[metric]
+    out = {}
+    for f in FIELDS:
+        if f == "successes":
+            names = extra.get(f"successes_{metric}", []) + succ
+        elif f == "rate":
+            names = rate
+        else:
+            names = extra.get(f, []) + BASE_ALIASES[f]
+        out[f] = list(OrderedDict.fromkeys(norm(n) for n in names))
+    return out
+
+
+def resolve_mapping(headers: List[str], source: str, metric: str,
+                    overrides: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    overrides = overrides or {}
+    by_norm = OrderedDict()
+    for h in headers:
+        by_norm.setdefault(norm(h), h)
+    mapping, used = {}, set()
+    for f, col in overrides.items():
+        if f not in FIELDS:
+            raise DataError(f"--map: unknown field '{f}'. Fields: {', '.join(FIELDS)}")
+        real = col if col in headers else by_norm.get(norm(col))
+        if real is None:
+            raise DataError(f"--map {f}={col}: no such column. Columns: {', '.join(headers)}")
+        mapping[f] = real
+        used.add(real)
+    aliases = _aliases(source, metric)
+    for f in FIELDS:
+        if f in mapping:
+            continue
+        for a in aliases[f]:
+            h = by_norm.get(a)
+            if h is not None and h not in used:
+                mapping[f] = h
+                used.add(h)
+                break
+    if "text" not in mapping and "variant" in mapping:
+        mapping["text"] = mapping.pop("variant")  # e.g. columns: test_id, variant, clicks
+    return mapping
+
+
+# --------------------------------------------------------------------------- reading
+
+def _read_xlsx(p: Path, sheet: Optional[str]) -> List[dict]:
+    """Read Persado's model-evaluation workbook, or any sheet with a header row."""
+    try:
+        import openpyxl
+    except ImportError:
+        raise DataError("Reading .xlsx needs openpyxl: pip install 'persado-benchmark[excel]' "
+                        "(or save the sheet as CSV).")
+    wb = openpyxl.load_workbook(p, data_only=True)
+    if sheet and sheet not in wb.sheetnames:
+        raise DataError(f"No sheet '{sheet}' in {p.name}. Sheets: {', '.join(wb.sheetnames)}")
+    if not sheet and "Score vs Response" not in wb.sheetnames:
+        sheet = wb.sheetnames[0]
+    ws = wb[sheet or "Score vs Response"]
+    is_eval = str(ws["A13"].value or "").strip() == "Campaign" and ws["P13"].value == "Run 1"
+    if not is_eval:  # an ordinary table: first row is the header
+        it = ws.iter_rows(values_only=True)
+        header = [str(h) if h is not None else f"col{i}" for i, h in enumerate(next(it, []))]
+        return [dict(zip(header, r)) for r in it if any(c is not None for c in r)]
+    # Columns A/B are formulas pointing at "Enter messages" unless typed in directly.
+    src = ws
+    if ws.title == "Score vs Response" and "Enter messages" in wb.sheetnames:
+        src = wb["Enter messages"]
+    head = src if src is not ws else ws
+    channel, industry = head["B2"].value, head["B3"].value
+    rows = []
+    for r in range(14, ws.max_row + 1):
+        campaign, message = src.cell(r, 1).value, src.cell(r, 2).value
+        if campaign is None or message is None:
+            continue
+        row = {"Campaign": campaign, "Marketing message": message,
+               "Unique clicks": ws.cell(r, 4).value, "Delivered": ws.cell(r, 5).value}
+        for i in range(5):
+            row[f"Run {i + 1}"] = ws.cell(r, 16 + i).value
+        if channel:
+            row["Channel"] = channel
+        if industry:
+            row["Industry"] = industry
+        rows.append(row)
+    return rows
+
+
+def read_rows(path, sheet: Optional[str] = None) -> List[dict]:
+    p = Path(path)
+    if not p.exists():
+        raise DataError(f"File not found: {p}")
+    suffix = p.suffix.lower()
+    if suffix in (".xlsx", ".xlsm"):
+        return _read_xlsx(p, sheet)
+    raw = p.read_text(encoding="utf-8-sig")
+    if suffix in (".jsonl", ".ndjson"):
+        return [json.loads(line) for line in raw.splitlines() if line.strip()]
+    if suffix == ".json":
+        data = json.loads(raw)
+        if isinstance(data, dict):
+            for key in ("data", "results", "records", "rows", "items"):
+                if isinstance(data.get(key), list):
+                    data = data[key]
+                    break
+        if not isinstance(data, list):
+            raise DataError("JSON input must be a list of records (or {data: [...]}).")
+        return data
+    try:
+        dialect = csv.Sniffer().sniff(raw[:8192], delimiters=",;\t|")
+    except csv.Error:
+        dialect = csv.excel_tab if suffix == ".tsv" else csv.excel
+    return [dict(r) for r in csv.DictReader(raw.splitlines(), dialect=dialect)]
+
+
+_MISSING = {"", "-", "n/a", "na", "null", "none", "nan"}
+
+
+def _num(value) -> Tuple[Optional[float], bool]:
+    """Return (number, had_percent_sign)."""
+    if value is None:
+        return None, False
+    s = str(value).strip().replace(",", "")
+    pct = s.endswith("%")
+    s = s.rstrip("%").strip()
+    if s.lower() in _MISSING:
+        return None, False
+    try:
+        return float(s), pct
+    except ValueError:
+        return None, False
+
+
+def _clean(value) -> str:
+    return "" if value is None else str(value).strip()
+
+
+# Wide layout: creative_a, creative_b, response_rate_a, response_rate_b, ...
+_WIDE = re.compile(r"^(.+?)[\s_\-]+([a-z]|\d{1,2})$")
+_WIDE_TEXT = {"creative", "variant", "subject", "subjectline", "message", "text", "copy",
+              "version", "content"}
+_WIDE_RATE = {"responserate", "rate", "ctr", "clickrate", "openrate", "conversionrate", "cvr"}
+_WIDE_SUCC = {"clicks", "uniqueclicks", "opens", "uniqueopens", "conversions", "orders",
+              "responses", "successes"}
+_WIDE_TRIALS = {"delivered", "sent", "recipients", "sends", "trials", "size", "audience"}
+
+
+def _wide_layout(headers: List[str]):
+    cols = {}  # suffix -> {kind: header}
+    for h in headers:
+        m = _WIDE.match(str(h).strip().lower())
+        if not m:
+            continue
+        prefix, suffix = norm(m.group(1)), m.group(2)
+        kind = ("text" if prefix in _WIDE_TEXT else "rate" if prefix in _WIDE_RATE else
+                "successes" if prefix in _WIDE_SUCC else "trials" if prefix in _WIDE_TRIALS
+                else None)
+        if kind:
+            cols.setdefault(suffix, {}).setdefault(kind, h)
+    cols = {s: c for s, c in cols.items() if "text" in c}
+    return cols if len(cols) >= 2 else None
+
+
+def _melt(rows: List[dict], wide: dict) -> List[dict]:
+    wide_headers = {h for c in wide.values() for h in c.values()}
+    out = []
+    for i, row in enumerate(rows, 1):
+        shared = {k: v for k, v in row.items() if k not in wide_headers}
+        for suffix, c in wide.items():
+            if not _clean(row.get(c["text"])):
+                continue
+            r = dict(shared)
+            r["__row"] = f"row-{i}"
+            r["__variant"] = suffix.upper()
+            r["__text"] = row.get(c["text"])
+            for kind in ("rate", "successes", "trials"):
+                if kind in c:
+                    r[f"__{kind}"] = row.get(c[kind])
+            out.append(r)
+    return out
+
+
+# --------------------------------------------------------------------------- loading
+
+def load(path, source: str = "generic", metric: str = "click",
+         overrides: Optional[Dict[str, str]] = None, min_trials: float = 0,
+         need_outcomes: bool = True, default_channel: Optional[str] = None,
+         default_industry: Optional[str] = None, default_account: Optional[str] = None,
+         limit: Optional[int] = None, sheet: Optional[str] = None) -> Dataset:
+    rows = read_rows(path, sheet)
+    if not rows:
+        raise DataError(f"No messages found in {path}. Add one row per message with its "
+                        f"campaign name.")
+    headers = list(rows[0].keys())
+    overrides = dict(overrides or {})
+    layout = "long"
+    wide = None if "text" in overrides else _wide_layout(headers)
+    if wide:
+        layout = "wide"
+        rows_read = len(rows)
+        rows = _melt(rows, wide)
+        headers = list(OrderedDict.fromkeys(k for r in rows for k in r))
+        forced = {"variant": "__variant", "text": "__text"}
+        for kind, f in (("rate", "rate"), ("successes", "successes"), ("trials", "delivered")):
+            if any(f"__{kind}" in r for r in rows):
+                forced[f] = f"__{kind}"
+        mapping = resolve_mapping([h for h in headers if not h.startswith("__")],
+                                  source, metric, overrides)
+        for f in ("variant", "text", "rate", "successes", "delivered", "sent"):
+            mapping.pop(f, None)
+        mapping.update(forced)
+        mapping.setdefault("experiment", "__row")
+    else:
+        rows_read = len(rows)
+        mapping = resolve_mapping(headers, source, metric, overrides)
+
+    if "experiment" not in mapping or "text" not in mapping:
+        missing = [f for f in ("experiment", "text") if f not in mapping]
+        raise DataError(
+            f"Could not find a column for: {', '.join(missing)}.\n"
+            f"Columns in file: {', '.join(headers)}\n"
+            f"Tell the loader which to use, e.g. --map experiment=\"Campaign Name\" "
+            f"--map text=\"Subject\"")
+    has_counts_cols = "successes" in mapping and ("delivered" in mapping or "sent" in mapping)
+    if need_outcomes and not has_counts_cols and "rate" not in mapping:
+        raise DataError(
+            f"No outcome columns found for metric '{metric}'. Need counts "
+            f"(successes + delivered/sent) or a rate.\nColumns in file: {', '.join(headers)}\n"
+            f"Use --map successes=<col> --map delivered=<col>, or --map rate=<col>, "
+            f"or pick another --metric.")
+
+    # A rate column written as 12.5 (percent) rather than 0.125
+    rate_scale = 1.0
+    if "rate" in mapping:
+        vals = [_num(r.get(mapping["rate"])) for r in rows]
+        if any(v is not None and not pct and v > 1 for v, pct in vals):
+            rate_scale = 0.01
+
+    set_aside = Counter()
+    groups: "OrderedDict[str, OrderedDict]" = OrderedDict()
+    for row in rows:
+        eid = _clean(row.get(mapping["experiment"]))
+        fields = tuple((f, _clean(row.get(mapping[f]))) for f in TOUCHPOINTS
+                       if f in mapping and _clean(row.get(mapping[f])))
+        if not eid or not fields or fields[0][0] != "text":
+            set_aside["rows without an experiment id or content"] += 1
+            continue
+        g = groups.setdefault(eid, OrderedDict())
+        agg = g.setdefault(fields, {"fields": fields, "row": row, "s": 0.0, "t": 0.0,
+                                    "counts": True, "rates": [], "n": 0})
+        agg["n"] += 1
+        s = _num(row.get(mapping.get("successes")))[0] if "successes" in mapping else None
+        t = None
+        for f in ("delivered", "sent"):
+            if f in mapping and t is None:
+                t = _num(row.get(mapping[f]))[0]
+        if s is not None and t is not None and t > 0:
+            agg["s"] += s
+            agg["t"] += t
+        else:
+            agg["counts"] = False
+            if "rate" in mapping:
+                v, pct = _num(row.get(mapping["rate"]))
+                if v is not None:
+                    agg["rates"].append(v / 100 if pct else v * rate_scale)
+
+    experiments, outcomes, raw = [], {}, {}
+    for eid, g in groups.items():
+        if len(g) < 2:
+            set_aside["not an A/B test (one distinct creative)"] += 1
+            continue
+        variants, outs, ok, impossible = [], {}, True, True
+        seen_ids = set()
+        for agg in g.values():
+            vid = _clean(agg["row"].get(mapping["variant"])) if "variant" in mapping else ""
+            if not vid or vid in seen_ids or agg["n"] > 1:
+                vid = "v" + hashlib.sha1(json.dumps(agg["fields"]).encode()).hexdigest()[:10]
+            seen_ids.add(vid)
+            variants.append(Variant(vid, agg["fields"]))
+            raw[(eid, vid)] = agg["row"]
+            if agg["counts"] and agg["s"] > agg["t"]:
+                # More responses than deliveries: the two columns are the wrong way
+                # round, or one of them means something else. The workbook leaves
+                # such a row's rate blank rather than ranking a 112% click rate.
+                ok = impossible = False
+            elif agg["counts"]:
+                outs[vid] = Outcome(agg["s"] / agg["t"], agg["s"], agg["t"])
+            elif len(agg["rates"]) == 1 and agg["n"] == 1:
+                outs[vid] = Outcome(agg["rates"][0])
+            else:
+                ok = False
+        if need_outcomes:
+            if not ok:
+                set_aside["more responses than deliveries for a variant" if not impossible
+                          else "missing or unusable outcome for a variant"] += 1
+                continue
+            if min_trials and any(o.trials is None or o.trials < min_trials
+                                  for o in outs.values()):
+                set_aside[f"a variant has fewer than {min_trials:g} deliveries"] += 1
+                continue
+            if len({o.rate for o in outs.values()}) == 1:
+                set_aside["all variants tied (no winner)"] += 1
+                continue
+            outcomes[eid] = outs
+        first = next(iter(g.values()))["row"]
+        experiments.append(BlindExperiment(
+            eid, tuple(variants),
+            _clean(first.get(mapping.get("channel"))) or default_channel,
+            _clean(first.get(mapping.get("industry"))) or default_industry,
+            _clean(first.get(mapping.get("account"))) or default_account))
+        if limit and len(experiments) >= limit:
+            break
+
+    return Dataset(experiments, outcomes, mapping, source, metric, layout, rows_read,
+                   len(groups), set_aside, raw)

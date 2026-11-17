@@ -1,0 +1,4 @@
+# The source distribution carries the package, README and licence only.
+# The tests need examples/, docs/ and the workbook oracle, which are not
+# shipped, so they are run from the repository, not from an sdist.
+prune tests

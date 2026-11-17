@@ -1,0 +1,14 @@
+experiment_id,variant_id,text,click_rate,internal_score
+t-001,A,Your order ships free today,2.10%,0.41
+t-001,B,Free shipping ends at midnight,2.90%,0.62
+t-002,A,We miss you: here's 15% off,1.40%,0.55
+t-002,B,Come back for 15% off,1.20%,0.5
+t-003,A,New arrivals are here,3.00%,0.48
+t-003,B,Be first to see what's new,3.60%,0.47
+t-003,C,Just dropped: the spring edit,3.30%,0.52
+t-004,A,Your basket is waiting,1.50%,0.3
+t-004,B,Still thinking it over? 10% off,2.60%,0.71
+t-005,A,Members get early access,3.00%,0.66
+t-005,B,Early access opens tonight,3.60%,0.35
+t-006,A,Rate your recent order,2.00%,0.52
+t-006,B,Tell us how we did,2.02%,0.49

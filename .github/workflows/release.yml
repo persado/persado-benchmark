@@ -1,0 +1,76 @@
+name: release
+
+# Pushing a tag vX.Y.Z publishes that version to PyPI. Running the workflow by
+# hand builds the same artifacts and sends them to TestPyPI, as a dry run.
+# Publishing uses PyPI trusted publishing: no API token is stored anywhere.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -e ".[excel]" build twine
+      - name: Test
+        run: python -m unittest discover -s tests -t .
+      - name: Tag matches the package version
+        if: github.event_name == 'push'
+        run: |
+          version=$(python -c "import persado_benchmark; print(persado_benchmark.__version__)")
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match the package version $version."
+            exit 1
+          fi
+      - name: Licence decided
+        # Commercial use is ruled out, and MIT allows it. A PyPI release cannot
+        # be taken back, so nothing is published under MIT by accident. This
+        # step passes on its own once LICENSE is replaced.
+        run: |
+          if head -1 LICENSE | grep -q "^MIT License"; then
+            echo "::error::LICENSE is still MIT, which allows commercial use. Replace it before publishing."
+            exit 1
+          fi
+      - run: python -m build
+      - run: twine check --strict dist/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  testpypi:
+    if: github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-latest
+    environment: testpypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+
+  pypi:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    # Give this environment required reviewers in the repository settings, so a
+    # tag alone cannot publish: someone approves each release.
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1

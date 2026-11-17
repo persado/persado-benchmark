@@ -1,0 +1,7 @@
+test_id,creative_a,creative_b,creative_c,unique_clicks_a,unique_clicks_b,unique_clicks_c,delivered_a,delivered_b,delivered_c,model_score_a,model_score_b,model_score_c
+t-001,Your order ships free today,Free shipping ends at midnight,,420,580,,20000,20000,,0.41,0.62,
+t-002,We miss you: here's 15% off,Come back for 15% off,,280,240,,20000,20000,,0.55,0.5,
+t-003,New arrivals are here,Be first to see what's new,Just dropped: the spring edit,600,720,660,20000,20000,20000,0.48,0.47,0.52
+t-004,Your basket is waiting,Still thinking it over? 10% off,,150,260,,10000,10000,,0.3,0.71,
+t-005,Members get early access,Early access opens tonight,,900,1080,,30000,30000,,0.66,0.35,
+t-006,Rate your recent order,Tell us how we did,,500,505,,25000,25000,,0.52,0.49,

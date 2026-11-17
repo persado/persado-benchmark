@@ -1,0 +1,630 @@
+"""Scorers: anything that turns the variants of one experiment into scores.
+
+A scorer receives a ``BlindExperiment`` (content only) and returns one number
+per variant, higher = predicted to perform better. Scores are only compared
+within an experiment, so scale does not matter.
+
+Specs accepted on the command line:
+
+    persado                     Persado prediction API (PERSADO_API_KEY, PERSADO_API_URL)
+    column:<header>             scores already sitting in a column of your file
+    py:<module-or-file>:<func>  your model: func(texts, context) -> list of scores
+    cmd:<shell command>         any language: JSON on stdin, JSON list of scores on stdout
+    llm:<model>                 any OpenAI-compatible chat endpoint (LLM_API_KEY, LLM_BASE_URL)
+    reply:<file>                replies pasted back from a chat assistant (see `prompt`)
+    workbook                    scores in a Persado workbook that came back scored
+    length | random             trivial baselines
+"""
+from __future__ import annotations
+
+import hashlib
+import importlib
+import importlib.util
+import json
+import os
+import random
+import re
+import shlex
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.request
+from decimal import ROUND_HALF_UP, Decimal
+from pathlib import Path
+from typing import Dict, List, Optional
+
+from . import prompts
+from .data import BlindExperiment, Dataset, norm
+
+
+class ScorerError(Exception):
+    pass
+
+
+class QuotaExhausted(ScorerError):
+    """Every further call will fail the same way, so the run stops instead of
+    working through the remaining experiments one refusal at a time."""
+
+
+def _error_code(body: str) -> Optional[str]:
+    try:
+        return (json.loads(body).get("error") or {}).get("code")
+    except (ValueError, AttributeError):
+        return None
+
+
+class Scorer:
+    name = "scorer"
+    repeat = False      # worth scoring several times to measure run-to-run stability
+    cacheable = False   # network / expensive: cache responses on disk
+
+    def score(self, exp: BlindExperiment, run: int = 0) -> List[float]:
+        raise NotImplementedError
+
+    def identity(self) -> str:
+        return self.name
+
+
+def _check(scores, exp: BlindExperiment, who: str) -> List[float]:
+    if isinstance(scores, dict):
+        scores = scores.get("scores")
+    if not isinstance(scores, (list, tuple)) or len(scores) != len(exp.variants):
+        raise ScorerError(f"{who}: expected {len(exp.variants)} scores for experiment "
+                          f"{exp.id}, got {scores!r}")
+    try:
+        return [float(s) for s in scores]
+    except (TypeError, ValueError):
+        raise ScorerError(f"{who}: non-numeric score in {scores!r}")
+
+
+# ----------------------------------------------------------------------- Persado
+
+#: Touchpoint keys the API accepts, per channel.
+#: Source: Persado Martech API, "Channels and touchpoints".
+CHANNEL_TOUCHPOINTS = {
+    "EMAIL_SUBJECT": ("text", "subject_line"),
+    "EMAIL_SUBJECT_BODY": ("subject_line", "preheader", "headline", "subheadline", "body", "cta"),
+    "SMS_EMS": ("text",),
+    "PUSH_NOTIFICATION": ("headline", "body"),
+    "IN_APP_BODY": ("header", "subheadline", "body", "cta"),
+    "WEB_PAGE": ("preheadline", "headline", "subheadline", "body", "cta"),
+    "WEB_BANNER": ("preheadline", "headline", "subheadline", "body", "cta"),
+    "ADWORD": ("headline", "description"),
+    "FACEBOOK_AD": ("text", "headline", "link_description"),
+    "LINKEDIN_AD": ("text", "headline", "link_description"),
+    "DIRECT_MAIL": ("envelope_front", "envelope_back", "letter_preheadline", "letter_headline",
+                    "letter_subheadline", "letter_body", "letter_cta", "letter_closing"),
+}
+
+#: POST /v1/performance predicts 1 to 10 variants per call. Larger tests are split
+#: across calls, which is sound because each variant is predicted on its own,
+#: with the model its touchpoints select. See docs/api-contract.md.
+MAX_VARIANTS_PER_CALL = 10
+
+#: Spellings seen in exports, mapped to the API's channel enum.
+CHANNEL_ALIASES = {
+    "EMAIL_SUBJECT_LINE": "EMAIL_SUBJECT", "SUBJECT_LINE": "EMAIL_SUBJECT",
+    "EMAIL": "EMAIL_SUBJECT", "SMS": "SMS_EMS", "PUSH": "PUSH_NOTIFICATION",
+    "GOOGLE_AD": "ADWORD", "SEARCH_AD": "ADWORD", "DISPLAY": "WEB_BANNER",
+}
+
+#: Internal field name -> the channel keys it may be sent as, best first.
+_FIELD_ALIASES = {
+    "text": ("text", "subject_line", "headline", "letter_headline", "envelope_front"),
+    "preheader": ("preheader", "letter_preheadline", "preheadline"),
+    "headline": ("headline", "letter_headline", "subject_line"),
+    "body": ("body", "letter_body", "description", "link_description"),
+    "cta": ("cta", "letter_cta"),
+}
+
+DEFAULT_PERSADO_BASE = "https://api.persado.com/api"
+PERFORMANCE_PATH = "/v1/performance"
+
+
+def _enum(value: str) -> str:
+    return re.sub(r"[^A-Z0-9]+", "_", str(value).strip().upper()).strip("_")
+
+
+def _api_base(url: str) -> str:
+    """The API root from either a base URL or any endpoint URL under it.
+
+    PERSADO_API_URL is the base, but a full endpoint URL is easy to paste from
+    the reference; only its base is used, so the request always goes to
+    /v1/performance.
+    """
+    return re.sub(r"/v1/[a-z]+$", "", url.split("?")[0].rstrip("/"))
+
+
+def round_half_up(value: float) -> float:
+    """Nearest integer, halves away from zero: 64.5 -> 65, 64.49 -> 64.
+
+    /v1/performance answers with two decimals; the model-evaluation workbook is
+    filled with whole-number scores. Rounding here keeps ties in the scores -
+    which decide what the workbook counts as a tie - the same as the workbook
+    would see them. Decimal, so 64.5 sent as JSON is rounded as the 64.5 it was
+    written as.
+    """
+    return float(Decimal(str(value)).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+
+
+def _retry_after(headers, attempt: int, cap: float) -> float:
+    """Seconds to wait: what the server asked for, else exponential backoff."""
+    asked = headers.get("Retry-After")
+    if asked is not None:
+        try:                      # an explicit 0 means "now", and is honoured as one
+            return min(max(float(asked), 0.0), cap)
+        except (TypeError, ValueError):
+            pass                  # an HTTP-date, which we do not parse: back off instead
+    return min(2 ** attempt, cap)
+
+
+class _Throttle:
+    """A pause every request honours.
+
+    One 429 holds all the workers back, not just the one that hit it: with
+    several threads in flight, a limit the server states once is otherwise
+    rediscovered by each of them in turn, and the run burns its retries in
+    parallel instead of waiting out the window.
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._until = 0.0
+
+    def wait(self) -> None:
+        while True:
+            with self._lock:
+                left = self._until - time.monotonic()
+            if left <= 0:
+                return
+            time.sleep(min(left, 5.0))
+
+    def hold(self, seconds: float) -> None:
+        with self._lock:
+            self._until = max(self._until, time.monotonic() + seconds)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._until = 0.0
+
+
+#: Shared by every request this process makes to the scoring API.
+RATE_LIMIT = _Throttle()
+
+#: 429 is a queue, not a failure: a per-minute quota outlasts the few seconds
+#: the other retryable codes deserve, so it gets its own, longer budget.
+RATE_LIMIT_RETRIES = 8
+RATE_LIMIT_BACKOFF_CAP = 60.0
+RETRY_CODES = (500, 502, 503, 504)
+
+
+def _send(url: str, body, headers: dict, timeout: float = 60,
+          retries: int = 5) -> dict:
+    data = json.dumps(body).encode() if body is not None else None
+    req_headers = {"Accept": "application/json", "User-Agent": "persado-benchmark"}
+    if data is not None:
+        req_headers["Content-Type"] = "application/json"
+    req_headers.update(headers)
+    attempt = limited = 0
+    while True:
+        RATE_LIMIT.wait()
+        try:
+            req = urllib.request.Request(url, data=data, headers=req_headers,
+                                         method="POST" if data is not None else "GET")
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode())
+        except urllib.error.HTTPError as e:
+            try:
+                raw = e.read().decode(errors="replace")
+            finally:
+                e.close()
+            detail = raw[:300]
+            if e.code == 429 and _error_code(raw) == "quota_exhausted":
+                # The key's lifetime run budget is spent. Unlike rate_limited
+                # there is no Retry-After, because no amount of waiting helps.
+                raise QuotaExhausted(
+                    f"HTTP 429 quota_exhausted from {url}: the API key's run quota is "
+                    f"used up, so waiting will not help. Scores already received are "
+                    f"cached; rerun with a key that has run units left.")
+            if e.code == 429 and limited < RATE_LIMIT_RETRIES:
+                RATE_LIMIT.hold(_retry_after(e.headers, limited, RATE_LIMIT_BACKOFF_CAP))
+                limited += 1
+                continue
+            if e.code in RETRY_CODES and attempt < retries:
+                time.sleep(_retry_after(e.headers, attempt, 30.0))
+                attempt += 1
+                continue
+            hint = " — and then run it again with --concurrency 1" if e.code == 429 else ""
+            raise ScorerError(f"HTTP {e.code} from {url}: {detail}{hint}")
+        except (urllib.error.URLError, TimeoutError) as e:
+            if attempt < retries:
+                time.sleep(min(2 ** attempt, 30))
+                attempt += 1
+                continue
+            raise ScorerError(f"Could not reach {url}: {e}")
+
+
+def post_json(url: str, body: dict, headers: dict, timeout: float = 60,
+              retries: int = 5) -> dict:
+    return _send(url, body, headers, timeout, retries)
+
+
+class PersadoScorer(Scorer):
+    """Client for Persado's Martech API, POST /v1/performance.
+
+    Wire format per the published reference (api.persado.com/api, OpenAPI at
+    persado-api.json): bearer auth; the request carries ``channel``,
+    ``account`` and 1-10 ``variants`` of touchpoint keys; the answer is
+    synchronous, with ``results[i].performance``, a 0-100 prediction with two
+    decimals, one result per variant. Unknown request fields are rejected with
+    400, so nothing but copy, channel and account identity is sent.
+
+    The two decimals are rounded half up to an integer, the form the
+    model-evaluation workbook uses (see ``round_half_up``).
+    """
+    name = "Persado"
+    repeat = True
+    cacheable = True
+
+    def __init__(self, api_key: Optional[str] = None, url: Optional[str] = None,
+                 channel: Optional[str] = None, industry: Optional[str] = None,
+                 account: Optional[str] = None, country: Optional[str] = None,
+                 language: Optional[str] = None, timeout: float = 60):
+        self.api_key = api_key or os.environ.get("PERSADO_API_KEY")
+        base = url or os.environ.get("PERSADO_API_URL") or DEFAULT_PERSADO_BASE
+        self.url = _api_base(base) + PERFORMANCE_PATH
+        self.account = account
+        self.country = country or os.environ.get("PERSADO_COUNTRY")
+        self.language = language or os.environ.get("PERSADO_LANGUAGE")
+        self.channel, self.industry = channel, industry
+        self.timeout = timeout
+        if not self.api_key:
+            raise ScorerError("The Persado scorer needs PERSADO_API_KEY.")
+
+    # -- identity ---------------------------------------------------------
+    def identity(self) -> str:
+        # The endpoint and the rounding are part of what a cached score means:
+        # change either and earlier cached values must not be read back.
+        return (f"persado|{self.url}|round-half-up|{self.channel}|{self.industry}|"
+                f"{self.country}|{self.language}")
+
+    def _headers(self) -> dict:
+        return {"Authorization": f"Bearer {self.api_key}"}
+
+    # -- request ----------------------------------------------------------
+    def _channel(self, exp: BlindExperiment) -> str:
+        raw = _enum(exp.channel or self.channel or "EMAIL_SUBJECT")
+        ch = CHANNEL_ALIASES.get(raw, raw)
+        if ch not in CHANNEL_TOUCHPOINTS:
+            raise ScorerError(
+                f"Persado: unknown channel {ch!r}. The API accepts: "
+                + ", ".join(sorted(CHANNEL_TOUCHPOINTS)))
+        return ch
+
+    def _touchpoints(self, variant, channel: str) -> dict:
+        allowed = CHANNEL_TOUCHPOINTS[channel]
+        out: Dict[str, str] = {}
+        for field, value in variant.fields:
+            if not value:
+                continue
+            key = next((k for k in _FIELD_ALIASES.get(field, (field,)) if k in allowed), None)
+            if key is None or key in out:
+                raise ScorerError(
+                    f"Persado: field {field!r} has no touchpoint on channel {channel}. "
+                    f"That channel accepts: {', '.join(allowed)}.")
+            out[key] = value
+        if not out:
+            raise ScorerError(f"Persado: no text to send for channel {channel}.")
+        return out
+
+    def build_request(self, exp: BlindExperiment, variants=None) -> dict:
+        channel = self._channel(exp)
+        variants = exp.variants if variants is None else variants
+        name = exp.account or self.account
+        if not name:
+            raise ScorerError(
+                "Persado needs a brand name: pass --account, or give the file an account "
+                "column (also read as brand, client, advertiser). The API refuses a "
+                "request without account.name.")
+        account = {"name": name}
+        industry = exp.industry or self.industry
+        if industry:
+            account["industry"] = _enum(industry)
+        if self.country:
+            account["country"] = self.country.strip().upper()
+        if self.language:
+            account["language"] = self.language.strip().lower()
+        return {"channel": channel, "account": account,
+                "variants": [self._touchpoints(v, channel) for v in variants]}
+
+    # -- response ---------------------------------------------------------
+    def parse_response(self, resp: dict, variants) -> List[float]:
+        """Rounded scores, in the order the variants were sent.
+
+        A result has no index, and the reference says only "one result per
+        variant", so results are read by position. Each one echoes its text,
+        though: where a variant is a single touchpoint that echo can be
+        checked, and a result carrying another variant's text means the order
+        did not hold - which is raised rather than scored against the wrong copy.
+        """
+        if not isinstance(resp, dict):
+            raise ScorerError(f"Persado: expected a JSON object, got {type(resp).__name__}.")
+        items = resp.get("results")
+        n = len(variants)
+        if not isinstance(items, list) or len(items) != n:
+            raise ScorerError(f"Persado: expected {n} results, got {json.dumps(resp)[:300]}")
+        sent = [v.fields[0][1] if len(v.fields) == 1 else None for v in variants]
+        out: List[float] = []
+        for i, item in enumerate(items):
+            echoed = item.get("text") if isinstance(item, dict) else None
+            if sent[i] is not None and echoed != sent[i] and echoed in sent:
+                raise ScorerError(f"Persado: result {i} carries the text of another "
+                                  f"variant ({echoed!r}); results came back out of order.")
+            perf = item.get("performance") if isinstance(item, dict) else None
+            if perf is None:
+                raise ScorerError(f"Persado: no performance score for variant {i} "
+                                  f"({str(echoed)[:80]!r}). A missing score is not a zero.")
+            out.append(round_half_up(perf))
+        return out
+
+    # -- one experiment ---------------------------------------------------
+    def score(self, exp: BlindExperiment, run: int = 0) -> List[float]:
+        scores: List[float] = []
+        for i in range(0, len(exp.variants), MAX_VARIANTS_PER_CALL):
+            chunk = exp.variants[i:i + MAX_VARIANTS_PER_CALL]
+            resp = post_json(self.url, self.build_request(exp, chunk), self._headers(),
+                             self.timeout)
+            scores.extend(self.parse_response(resp, chunk))
+        return scores
+
+
+# --------------------------------------------------------------------- baselines
+
+class RandomScorer(Scorer):
+    name = "random"
+    repeat = True
+
+    def __init__(self, seed: int = 0):
+        self.seed = seed
+
+    def score(self, exp, run=0):
+        rng = random.Random(f"{self.seed}|{exp.id}|{run}")
+        return [rng.random() for _ in exp.variants]
+
+
+class LengthScorer(Scorer):
+    """Shorter is better. A sanity floor: a useful model should beat this."""
+    name = "shortest-wins"
+
+    def score(self, exp, run=0):
+        return [-float(len(v.text)) for v in exp.variants]
+
+
+class ColumnScorer(Scorer):
+    """Scores that already exist in the data file (e.g. your model's logged score)."""
+
+    def __init__(self, dataset: Dataset, column: str, name: str):
+        self.name = name
+        self.headers = {norm(h): h for row in list(dataset.rows.values())[:1] for h in row}
+        self.column = column if column in self.headers.values() else self.headers.get(norm(column))
+        # wide files keep one score column per variant: model_score_a, model_score_b
+        self.per_variant = self.column is None and any(
+            h.startswith(norm(column)) for h in self.headers)
+        if self.column is None and not self.per_variant:
+            raise ScorerError(f"column:{column} - no such column in the data file.")
+        self.requested = column
+        self.rows = dataset.rows
+
+    def score(self, exp, run=0):
+        out = []
+        for v in exp.variants:
+            col = self.column or self.headers.get(norm(self.requested) + norm(v.id))
+            raw = str(self.rows[(exp.id, v.id)].get(col, "")).replace(",", "").strip()
+            try:
+                out.append(float(raw.rstrip("%")))
+            except ValueError:
+                raise ScorerError(f"{self.name}: no numeric '{self.requested}' for a variant "
+                                  f"of experiment {exp.id}")
+        return out
+
+
+def _context(exp: BlindExperiment) -> dict:
+    return {"experiment_id": exp.id, "channel": exp.channel, "industry": exp.industry,
+            "account": exp.account,
+            "variants": [{"id": v.id, "text": v.text, "fields": v.as_dict()}
+                         for v in exp.variants]}
+
+
+class CallableScorer(Scorer):
+    """py:package.module:function or py:path/to/file.py:function.
+
+    The function is called as ``function(texts, context)`` and returns one score
+    per text. ``context`` carries experiment_id, channel, industry and variants.
+    """
+    repeat = True
+
+    def __init__(self, target: str, name: str):
+        self.name = name
+        mod, _, func = target.rpartition(":")
+        if not mod:
+            raise ScorerError(f"py:{target} - use py:<module-or-file>:<function>")
+        if mod.endswith(".py") or os.sep in mod:
+            spec = importlib.util.spec_from_file_location(Path(mod).stem, mod)
+            if spec is None or spec.loader is None:
+                raise ScorerError(f"Cannot import {mod}")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+        else:
+            module = importlib.import_module(mod)
+        self.fn = getattr(module, func)
+
+    def score(self, exp, run=0):
+        return _check(self.fn([v.text for v in exp.variants], _context(exp)), exp, self.name)
+
+
+class CommandScorer(Scorer):
+    """cmd:<command> - JSON context on stdin, JSON list of scores on stdout."""
+    repeat = True
+
+    def __init__(self, command: str, name: str):
+        self.name, self.command = name, shlex.split(command)
+
+    def score(self, exp, run=0):
+        proc = subprocess.run(self.command, input=json.dumps(_context(exp)),
+                              capture_output=True, text=True, timeout=300)
+        if proc.returncode != 0:
+            raise ScorerError(f"{self.name}: command failed: {proc.stderr.strip()[:300]}")
+        try:
+            return _check(json.loads(proc.stdout), exp, self.name)
+        except json.JSONDecodeError:
+            raise ScorerError(f"{self.name}: stdout was not JSON: {proc.stdout[:200]!r}")
+
+
+class LLMScorer(Scorer):
+    """llm:<model> - a general-purpose LLM as a baseline, via an OpenAI-compatible API.
+
+    Uses the published prompt in prompts.py (or --llm-prompt), one test per call.
+    """
+    repeat = True
+    cacheable = True
+
+    def __init__(self, model: str, name: str, metric: str = "click",
+                 template: Optional[str] = None):
+        self.name, self.model, self.metric = name, model, metric
+        self.template = template or prompts.TEMPLATE
+        self.base = (os.environ.get("LLM_BASE_URL") or "https://api.openai.com/v1").rstrip("/")
+        self.key = os.environ.get("LLM_API_KEY") or os.environ.get("OPENAI_API_KEY")
+        if not self.key:
+            raise ScorerError("llm: scorer needs LLM_API_KEY (and LLM_BASE_URL for "
+                              "non-OpenAI endpoints). No API key? Use `persado-benchmark "
+                              "prompt` and paste the prompt into any chat assistant.")
+
+    def identity(self):
+        digest = hashlib.sha1((prompts.SYSTEM + self.template).encode()).hexdigest()
+        return f"llm|{self.base}|{self.model}|{self.metric}|{digest}"
+
+    def score(self, exp, run=0):
+        data = post_json(
+            f"{self.base}/chat/completions",
+            {"model": self.model,
+             "messages": [{"role": "system", "content": prompts.SYSTEM},
+                          {"role": "user",
+                           "content": prompts.render_single(exp, self.metric, self.template)}]},
+            {"Authorization": f"Bearer {self.key}"})
+        content = data["choices"][0]["message"]["content"]
+        try:
+            return _check(prompts.parse_scores(content), exp, self.name)
+        except (json.JSONDecodeError, KeyError, TypeError):
+            raise ScorerError(f"{self.name}: reply was not the requested JSON: {content[:200]!r}")
+
+
+class ReplyScorer(Scorer):
+    """reply:<file> - scores pasted back from a chat assistant.
+
+    The file holds the assistant's replies to the prompts written by
+    `persado-benchmark prompt`. Several files (comma separated) count as repeat runs.
+    """
+    repeat = True
+
+    def __init__(self, files: str, name: str):
+        self.name = name
+        self.runs = []
+        for f in files.split(","):
+            path = Path(f.strip())
+            if not path.exists():
+                raise ScorerError(f"reply:{f} - file not found.")
+            self.runs.append(prompts.parse_batch_reply(path.read_text(encoding="utf-8")))
+        if not any(self.runs):
+            raise ScorerError(f"reply:{files} - found no lines like "
+                              '{"test": "T1a2b3c", "scores": [..]}.')
+
+    def score(self, exp, run=0):
+        replies = self.runs[min(run, len(self.runs) - 1)]
+        key = prompts.test_key(exp)
+        if key not in replies:
+            raise ScorerError(f"{self.name}: no reply for test {key} ({exp.id})")
+        return _check(replies[key], exp, self.name)
+
+
+class WorkbookScorer(Scorer):
+    """workbook - scores already in the 'Run 1'..'Run 5' columns of Persado's workbook."""
+    name = "Persado"
+    repeat = True
+
+    def __init__(self, dataset: Dataset):
+        self.rows = dataset.rows
+        if not any("Run 1" in r for r in list(self.rows.values())[:1]):
+            raise ScorerError("workbook: the file has no 'Run 1' column. This scorer reads "
+                              "a model-evaluation workbook that came back scored.")
+
+    def score(self, exp, run=0):
+        out = []
+        for v in exp.variants:
+            row = self.rows[(exp.id, v.id)]
+            value = row.get(f"Run {run + 1}")
+            if value in (None, ""):
+                value = row.get("Run 1")
+            try:
+                out.append(float(value))
+            except (TypeError, ValueError):
+                raise ScorerError(f"workbook: no score for a message of '{exp.id}'")
+        return out
+
+
+# ------------------------------------------------------------------------ caching
+
+class Cached(Scorer):
+    """Disk cache so an interrupted or repeated benchmark never pays twice."""
+
+    def __init__(self, inner: Scorer, directory):
+        self.inner, self.name, self.repeat = inner, inner.name, inner.repeat
+        self.dir = Path(directory)
+        self.dir.mkdir(parents=True, exist_ok=True)
+
+    def identity(self):
+        return self.inner.identity()
+
+    def score(self, exp, run=0):
+        key = hashlib.sha256(json.dumps(
+            [self.inner.identity(), exp.channel, exp.industry, exp.account, run,
+             [v.fields for v in exp.variants]], ensure_ascii=False).encode()).hexdigest()
+        f = self.dir / f"{key}.json"
+        if f.exists():
+            return json.loads(f.read_text())
+        scores = self.inner.score(exp, run)
+        f.write_text(json.dumps(scores))
+        return scores
+
+
+def build(spec: str, dataset: Dataset, name: Optional[str] = None,
+          channel: Optional[str] = None, industry: Optional[str] = None,
+          account: Optional[str] = None, cache_dir=None, seed: int = 0,
+          llm_prompt: Optional[str] = None) -> Scorer:
+    kind, _, arg = spec.partition(":")
+    kind = kind.strip().lower()
+    if kind == "persado":
+        s: Scorer = PersadoScorer(channel=channel, industry=industry, account=account)
+    elif kind == "random":
+        s = RandomScorer(seed)
+    elif kind in ("length", "shortest-wins"):
+        s = LengthScorer()
+    elif kind == "column" and arg:
+        s = ColumnScorer(dataset, arg, name or arg)
+    elif kind == "py" and arg:
+        s = CallableScorer(arg, name or arg.rpartition(":")[2])
+    elif kind == "cmd" and arg:
+        s = CommandScorer(arg, name or "command")
+    elif kind == "llm" and arg:
+        s = LLMScorer(arg, name or arg, dataset.metric, llm_prompt)
+    elif kind == "reply" and arg:
+        s = ReplyScorer(arg, name or "LLM")
+    elif kind == "workbook":
+        s = WorkbookScorer(dataset)
+    else:
+        raise ScorerError(f"Unknown scorer spec '{spec}'. See `persado-benchmark run --help`.")
+    if name:
+        s.name = name
+    if cache_dir and s.cacheable:
+        s = Cached(s, cache_dir)
+    return s

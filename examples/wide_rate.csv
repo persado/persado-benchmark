@@ -1,0 +1,7 @@
+test_id,creative_a,creative_b,creative_c,response_rate_a,response_rate_b,response_rate_c,model_score_a,model_score_b,model_score_c
+t-001,Your order ships free today,Free shipping ends at midnight,,2.10%,2.90%,,0.41,0.62,
+t-002,We miss you: here's 15% off,Come back for 15% off,,1.40%,1.20%,,0.55,0.5,
+t-003,New arrivals are here,Be first to see what's new,Just dropped: the spring edit,3.00%,3.60%,3.30%,0.48,0.47,0.52
+t-004,Your basket is waiting,Still thinking it over? 10% off,,1.50%,2.60%,,0.3,0.71,
+t-005,Members get early access,Early access opens tonight,,3.00%,3.60%,,0.66,0.35,
+t-006,Rate your recent order,Tell us how we did,,2.00%,2.02%,,0.52,0.49,

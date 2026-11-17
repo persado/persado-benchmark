@@ -1,0 +1,378 @@
+# persado-benchmark
+
+**Don't take our word for it. Run Persado against your own A/B tests and try to prove us wrong.**
+
+`persado-benchmark` takes A/B tests you have already run, hides the results, asks
+Persado's prediction API which message would win, puts a general-purpose LLM
+through the same test, locks every prediction, and only then checks them against
+what actually happened.
+
+- Bring messages from any tool: four columns in a CSV are enough
+- About 50 past A/B tests is a good starting set
+- Only message text leaves your machine. Results never do
+- Same rules as Persado's model-evaluation workbook, so the numbers match
+- Zero dependencies: Python 3.9+ standard library only
+
+```bash
+pip install persado-benchmark          # or: git clone … && pip install -e .
+persado-benchmark demo                 # 50 synthetic tests, no API key needed
+```
+
+## Quick start
+
+```bash
+persado-benchmark template             # writes ab_tests.csv to fill in
+```
+
+```csv
+campaign,message,unique_clicks,delivered
+Spring sale reminder,Your spring picks are 20% off until Sunday,412,18000
+Spring sale reminder,Last call: 20% off ends Sunday,538,18100
+Welcome email,Welcome! Here is what to do first,1210,9400
+Welcome email,You're in. Start with these three things,1105,9350
+```
+
+One row per message. Rows with the same campaign name form one A/B test.
+Copy the text and the two numbers from whatever tool sent the messages.
+
+```bash
+export PERSADO_API_KEY=…
+export PERSADO_API_URL=…               # optional: API base, if not https://api.persado.com/api
+export LLM_API_KEY=…                   # optional, for the LLM comparison
+
+persado-benchmark run ab_tests.csv --baseline LLM=llm:<model-name>
+```
+
+The report has this shape. The numbers below come from `persado-benchmark demo`,
+which uses simulated tests and simulated scorers; they are not Persado results.
+
+```
+A/B tests:           50
+Messages scored:     133
+Predictions locked:  2026-11-11T09:08:26+00:00  sha256 6d582bf7fcf8… (before results were read)
+
+HEADLINE (same rules as Persado's model-evaluation workbook)
+                      Calls the winner  Tests judged  Rank correlation
+  simulated-strong  82.8% [68.2, 96.0]            29              0.77
+  simulated-weak    65.5% [47.6, 82.1]            29              0.11
+  shortest-wins     25.0% [10.0, 41.7]            28             -0.22
+  Random baseline                43.0%                            0.00
+
+  simulated-strong: 29 of 50 tests judged (24 called correctly) · 0 tied · 21 too close to call (p ≥ 0.05)
+  Chance of guessing 24 or more of 29 winners: p < 0.001
+
+ALL 50 TESTS, NOTHING FILTERED
+                       Winner accuracy  Pairwise  Top-2  Lift captured
+  simulated-strong  70.0% [56.0, 82.0]     71.8%  94.7%            83%
+  …
+```
+
+Each run writes `report.md`, `results.json`, `predictions.jsonl` and `lock.json`
+to `runs/<timestamp>/`.
+
+## Your data
+
+Anything that gives you the message text and a result per message works:
+an ESP, a CRM, an ad platform, an experimentation tool, a spreadsheet someone
+kept. It reads plain tables (`.csv`, `.tsv`, `.json`, `.jsonl`) and a filled-in
+Persado model-evaluation workbook (`.xlsx`, which needs
+`pip install 'persado-benchmark[excel]'`).
+
+### Supported data formats
+
+Two choices, independent of each other: how the rows are laid out, and what the
+outcome column holds. All four combinations are supported and shipped as
+examples — the same six A/B tests written four ways.
+
+|  | **Counts** (`unique_clicks` + `delivered`) | **A rate** (`click_rate`, `ctr`, `response_rate`) |
+|---|---|---|
+| **Long** — one message per row | [`long_counts.csv`](https://github.com/persado/persado-benchmark/blob/main/examples/long_counts.csv) | [`long_rate.csv`](https://github.com/persado/persado-benchmark/blob/main/examples/long_rate.csv) |
+| **Wide** — one test per row, `_a` / `_b` / `_c` suffixes | [`wide_counts.csv`](https://github.com/persado/persado-benchmark/blob/main/examples/wide_counts.csv) | [`wide_rate.csv`](https://github.com/persado/persado-benchmark/blob/main/examples/wide_rate.csv) |
+
+A filled-in model-evaluation workbook (`.xlsx`) is a fifth input and reads as
+long + counts; [`worked_example.csv`](https://github.com/persado/persado-benchmark/blob/main/examples/worked_example.csv) is the same
+data as a CSV.
+
+Every one of those runs is in [`examples/results/`](https://github.com/persado/persado-benchmark/tree/main/examples/results), and the
+test suite re-runs each example and compares it with the committed report, so
+the files below are what the tool actually prints today.
+
+**Layout changes nothing.** `long_counts` and `wide_counts` are the same six
+tests and produce identical numbers, as do `long_rate` and `wide_rate`. Use
+whichever shape your export already has.
+
+**The outcome column changes what can be concluded.** On those six tests:
+
+| | Tests judged | Calls the winner |
+|---|---|---|
+| counts | 3 of 6 | 66.7% |
+| a rate | 6 of 6 | 50.0% |
+
+Same data, same scores. With counts, a test is judged only once its best
+message beat the runner-up in a two-proportion test (p < 0.05), and three of
+the six differences are too small to call. With a rate alone that test cannot
+be run — a 2.02% against a 2.00% could be ten thousand sends or ten — so every
+test with an untied best result is judged, noise included, and the headline is
+diluted by tests the data cannot settle.
+
+So **counts are the real test and a rate is a weaker one.** A rate-only file
+still runs, and the report says plainly in its notes that the significance gate
+was not applied, but a benchmark meant to prove or disprove a model should be
+exported with clicks and deliveries.
+
+Column names are matched loosely (`Campaign Name`, `Subject`, `Unique Clicks`,
+`Delivered` and many variations). Check how a file is read before spending API calls:
+
+```bash
+persado-benchmark inspect my_export.csv
+```
+
+If a column is not recognised, name it:
+
+```bash
+persado-benchmark run my_export.csv \
+    --map experiment="Test Name" --map text="Headline" \
+    --map successes="Conversions" --map delivered="Impressions" --metric conversion
+```
+
+Fields: `experiment`, `variant`, `text`, `preheader`, `headline`, `body`, `cta`,
+`successes`, `delivered`, `sent`, `rate`, `channel`, `industry`.
+
+For a few platforms there are optional presets that already know the export's
+column names: `--source salesforce | klaviyo | sailthru | braze | iterable`
+(`persado-benchmark sources` lists them). They are shortcuts, not requirements.
+
+**Which result to use.** `--metric click` (default), `open` or `conversion`.
+Use the same basis for every message of a test, and counts rather than a rate
+wherever the export has them (see above). Avoid open rates, which automatic
+mail-privacy opens make unreliable.
+
+**No need to prefilter.** Put in every test from a period. The report lists what
+was set aside and why: campaigns with a single message, tests with a missing
+result, exact ties. The same message sent to several segments is pooled.
+
+### How many tests?
+
+About **50 A/B tests** is enough to start. Not all of them will be judged: a test
+only counts toward "calls the winner" when its best message clearly beat the
+runner-up, and typically a third to a half are too close to call. Fifty tests
+usually leaves 25 to 35 judged, which is enough to tell a model that calls most
+winners from one that is guessing, and the report prints the exact probability
+that guessing would do as well. It is not enough to separate two models that
+are a few points apart; for that, add more tests. Fewer than 50 still runs.
+
+## Compare with an LLM
+
+The same prompt is used either way. It gives the LLM the messages, the channel
+and industry, and a clear target, and nothing about results.
+
+**With an API key** (any OpenAI-compatible endpoint; set `LLM_BASE_URL` for
+providers other than OpenAI):
+
+```bash
+persado-benchmark run ab_tests.csv --baseline LLM=llm:<model-name>
+```
+
+**Without an API key**, paste the prompt into any chat assistant:
+
+```bash
+persado-benchmark prompt ab_tests.csv          # writes llm_prompts/prompt_01.txt …
+# paste each prompt into a new chat, save all replies in llm_prompts/replies.txt
+persado-benchmark run ab_tests.csv --baseline LLM=reply:llm_prompts/replies.txt
+```
+
+The prompt (`prompts.py`):
+
+```text
+You are an expert direct-response marketer. You predict which marketing message
+will get the best response from its audience.
+
+Below are marketing messages from past A/B tests (channel: …, industry: …).
+Within each test, the messages went to comparable random splits of the same
+audience at the same time, so differences in response come from the wording.
+
+For every message, predict its click-through rate relative to the other messages
+in the same test. Give each message a score from 0 to 100, where a higher score
+means a higher click-through rate. Scores are only compared within a test, never
+across tests.
+
+Rules
+- Judge only the text shown. You have not been given results; do not ask for
+  them or search for them.
+- Consider what drives response on this channel: clarity of the offer,
+  relevance, emotional appeal, urgency, specificity, length and tone.
+- Score every message. Keep the messages in the order given.
+- Reply with JSON only. No explanation, no markdown.
+
+Reply format: one line per test, {"test": "<test id>", "scores": [s1, s2, ...]},
+with one number per message in the order given. Copy each test id exactly.
+
+Test T720430
+1. Your February statement is ready
+2. Your overdraft terms are changing on 1 October
+…
+```
+
+Think a better prompt would beat Persado? Copy `TEMPLATE` from `prompts.py` into
+a file, edit it, and pass `--llm-prompt my_prompt.txt`. Each scorer is run five
+times by default (`--runs`), which is what the ranking-stability number measures;
+for the paste flow, repeat in fresh chats and pass the reply files comma separated.
+
+## Compare with your own model
+
+```bash
+--baseline internal=column:model_score           # scores already logged in your file
+--baseline internal=py:my_model.py:score         # score(texts, context) -> list of numbers
+--baseline internal="cmd:node score.js"          # JSON on stdin, JSON list on stdout
+--baseline length                                # "shortest wins" sanity floor
+```
+
+`--scorer` takes the same specs. `--scorer workbook` uses the scores in a
+model-evaluation workbook that Persado has already returned, so the LLM
+comparison can be run on it without API access.
+
+## How the blind test works
+
+1. **Split.** The loader separates message text from results. Scorers receive
+   `BlindExperiment` objects, which have no result fields at all.
+2. **Score.** Every scorer ranks the messages within each test.
+3. **Lock.** Predictions are written to `predictions.jsonl` and their SHA-256
+   goes into `lock.json`.
+4. **Reveal.** Results are read only after the lock exists. `evaluate` refuses
+   to run if the predictions were edited afterwards.
+5. **Measure.** Metrics and confidence intervals are computed.
+
+If you would rather not trust our code with step 1, do it yourself. Delete the
+result columns from a copy of your file, then:
+
+```bash
+persado-benchmark predict  blind_copy.csv --out runs/blind
+persado-benchmark evaluate runs/blind ab_tests.csv
+```
+
+The request body is built in one function, `PersadoScorer.build_request`, and
+contains the message texts plus channel and industry. Nothing else.
+
+## Metrics
+
+**Headline, identical to the model-evaluation workbook.** Not a claim but a
+test: `tests/workbook_oracle.py` is the spreadsheet's own formulas transcribed
+by hand, and `tests/test_workbook_parity.py` holds the two implementations to
+the same numbers — on the workbook's worked example, and on 400 random datasets
+built to land on the awkward cases (ties in the scores, ties in the results,
+two-message tests, tests nobody can judge).
+
+Where the harness knowingly goes beyond the workbook, it says so in the report:
+a file carrying rates but no clicks and deliveries cannot have the
+two-proportion test applied, so an untied best result is accepted and a note
+records it.
+
+| Metric | Meaning |
+|---|---|
+| Calls the winner | Share of judged tests where the top-scored message had the best result. A test is judged when its best message beat the runner-up in a two-proportion test (`--alpha`, default 0.05) and neither the top score nor the top result is tied |
+| Rank correlation | Spearman: ranks centred within each test, pooled across tests. Two-message tests without a clear winner are left out |
+| Ranking stability | Share of tests ranked identically on every repeat run |
+
+**Detail, on every test with nothing filtered.**
+
+| Metric | Meaning |
+|---|---|
+| Winner accuracy | As above but on all tests; a scorer that ties its top picks gets partial credit |
+| Pairwise accuracy | Share of message pairs within a test ordered correctly |
+| Top-k accuracy | The winner is among the top k predictions (`--top-k`, default 2) |
+| Lift captured | How much of the gap between "pick at random" and "always pick the winner" the scorer closes |
+| Random baseline | What guessing scores on these exact tests. Below 50% once tests have more than two messages |
+| Head to head | Paired difference between the primary scorer and each baseline, with an interval and an exact sign test |
+
+Brackets are 95% bootstrap intervals that resample whole tests.
+
+`results.json` records how the run was paced: `meta.runs` (repeat scorings per
+message) and `meta.concurrency` (calls in flight at once, `--concurrency`,
+default 4). Only scorers that go over the network are run in parallel, so a run
+with none records `null`. When a rate limit is what failed a run, the pacing is
+the first thing to look at, and the report prints it beside the data line.
+
+## Reading the result fairly
+
+- **Scores compare within a test.** A 70 in one campaign and a 60 in another
+  says nothing about which campaign did better.
+- **Wording tests only.** If messages also differed in audience, send time,
+  offer or imagery, the result measures those too.
+- **History the model may have seen.** If Persado already works with your brand,
+  ask which campaigns were in its training data and leave those out.
+- **Use every test in a period**, not a hand-picked set.
+
+## Persado API
+
+The Persado scorer calls `POST /v1/performance` of the Martech API
+([reference](https://api.persado.com/api/reference.html)), up to 10 messages
+per call. [docs/api-contract.md](https://github.com/persado/persado-benchmark/blob/main/docs/api-contract.md) describes the request,
+the response and the errors.
+
+```bash
+export PERSADO_API_KEY=pmk_…            # from the developer dashboard
+export PERSADO_API_URL=…                # optional, the API base; defaults to https://api.persado.com/api
+export PERSADO_COUNTRY=US PERSADO_LANGUAGE=en   # optional
+```
+
+The request carries copy, channel and account identity. Unknown fields are
+rejected by the API with `400`, so nothing else can be sent by accident.
+
+**Scores are whole numbers**, rounded half up from the API's two decimals
+(64.5 → 65, 64.49 → 64) — the same scores the model-evaluation workbook uses,
+so the same messages count as tied.
+
+What to expect from a run:
+
+- **A test with more than 10 messages** is split across calls; each message
+  is scored on its own, so no score changes.
+- **A missing score is an error**, never read as zero.
+- **Copy with personal data is refused** (`422 sensitive_data_detected`), and
+  the run reports it as a scorer error for that test.
+- **`429 rate_limited` is waited out**; **`429 quota_exhausted` stops the run
+  at once**, because the key's run budget is spent and no wait will help. What
+  had come back is cached, so a rerun with a funded key does not pay for it
+  again.
+
+**Industry changes the score; the brand name matters only to existing Persado
+customers.** Set the industry on every run, with `--industry` or an industry
+column, and pick the one the copy was written for: it is a measurement
+setting, not a label. For a brand Persado does not already work with, the name
+changes nothing; for an existing customer it may, so use the real brand name.
+
+The API requires `account.name`, so a run needs a brand, given the same way as
+channel and industry — a column in the file, or a flag for the whole run:
+
+```bash
+persado-benchmark run ab_tests.csv --account "Acme Bank"
+```
+
+```csv
+brand,campaign,message,unique_clicks,delivered
+Acme Bank,Spring sale reminder,Your spring picks are 20% off until Sunday,412,18000
+```
+
+The column wins where both are given, and is read as `account`, `brand`,
+`client`, `advertiser` or `company`; `--account` also fills any blank cells in
+that column. If any test is left without a brand, the run stops before
+spending a single API call and names those tests. The brand appears in the
+report header and in
+`results.json`, so a saved run always says which brand it was scored for.
+
+Responses are cached in `.persado-benchmark/cache`, so an interrupted run
+resumes without paying twice.
+
+## Development
+
+```bash
+pip install -e '.[excel]'
+python -m unittest discover -s tests -v
+```
+
+## Licence
+
+[PolyForm Internal Use 1.0.0](https://github.com/persado/persado-benchmark/blob/main/LICENSE).
+The source is open to read, but this is not an open-source licence. You may
+use and change the tool for the internal business operations of your company,
+which includes benchmarking Persado on your own A/B tests. You may not
+distribute it, sell it, or offer it to others as a product or service.

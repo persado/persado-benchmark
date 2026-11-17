@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "persado-benchmark"
+dynamic = ["version"]
+description = "Test a marketing-performance predictor on your own A/B tests, blind."
+readme = "README.md"
+requires-python = ">=3.9"
+# PolyForm Internal Use 1.0.0 has no SPDX identifier, hence LicenseRef-.
+license = "LicenseRef-PolyForm-Internal-Use-1.0.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Persado" }]
+keywords = ["marketing", "a/b testing", "benchmark", "persado", "email", "prediction"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Information Analysis",
+]
+dependencies = []
+
+[project.optional-dependencies]
+excel = ["openpyxl"]
+
+[project.urls]
+Source = "https://github.com/persado/persado-benchmark"
+"API reference" = "https://api.persado.com/api/reference.html"
+
+[project.scripts]
+persado-benchmark = "persado_benchmark.cli:main"
+
+[tool.setuptools.dynamic]
+# One place for the version: the package itself, which `--version` and lock.json read.
+version = { attr = "persado_benchmark.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]

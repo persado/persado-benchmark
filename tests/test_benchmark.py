@@ -1,0 +1,666 @@
+import csv
+import json
+import os
+import tempfile
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+from persado_benchmark import harness, metrics, scorers
+from persado_benchmark.cli import main
+from persado_benchmark.data import BlindExperiment, DataError, load
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def write_csv(path, header, rows):
+    with open(path, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(header)
+        w.writerows(rows)
+    return path
+
+
+class Metrics(unittest.TestCase):
+    def test_spearman(self):
+        self.assertAlmostEqual(metrics.spearman([1, 2, 3], [10, 20, 30]), 1.0)
+        self.assertAlmostEqual(metrics.spearman([1, 2, 3], [3, 2, 1]), -1.0)
+        self.assertAlmostEqual(metrics.spearman([1, 2, 3, 4], [1, 3, 2, 4]), 0.8)
+        self.assertIsNone(metrics.spearman([1, 1, 1], [1, 2, 3]))
+        self.assertEqual(metrics.ranks([5, 1, 5]), [2.5, 1.0, 2.5])
+
+    def test_perfect_and_inverted(self):
+        rates = [0.01, 0.03, 0.02]
+        good = metrics.score_experiment(rates, [[1, 9, 5]])
+        bad = metrics.score_experiment(rates, [[9, 1, 5]])
+        self.assertEqual((good["top1"], good["pairwise"], good["hit"]), (1.0, 1.0, 1.0))
+        self.assertEqual((bad["top1"], bad["pairwise"], bad["hit"]), (0.0, 0.0, 0.0))
+        self.assertAlmostEqual(metrics.aggregate([good])["rank_correlation"], 1.0)
+        self.assertAlmostEqual(metrics.aggregate([bad])["rank_correlation"], -1.0)
+        self.assertAlmostEqual(good["chance_top1"], 1 / 3)
+        self.assertAlmostEqual(good["chance_topk"], 2 / 3)
+
+    def test_constant_scorer_gets_exactly_chance(self):
+        rec = metrics.score_experiment([0.01, 0.03, 0.02, 0.02], [[7, 7, 7, 7]])
+        self.assertAlmostEqual(rec["top1"], rec["chance_top1"])
+        self.assertAlmostEqual(rec["pairwise"], 0.5)
+        self.assertAlmostEqual(rec["pick_rate"], rec["avg_rate"])
+        self.assertTrue(rec["tied"])
+        self.assertIsNone(rec["hit"])  # the workbook leaves tied top scores out
+
+    def test_significance_decides_what_is_judged(self):
+        self.assertLess(metrics.two_proportion_p(600, 20000, 400, 20000), 0.001)
+        self.assertGreater(metrics.two_proportion_p(405, 20000, 400, 20000), 0.5)
+        rec = metrics.score_experiment([0.03, 0.02], [[1, 0]], [(600, 20000), (400, 20000)])
+        self.assertTrue(rec["judged"])
+        rec = metrics.score_experiment([0.0203, 0.02], [[1, 0]], [(406, 20000), (400, 20000)])
+        self.assertTrue(rec["too_close"])
+        self.assertIsNone(rec["xy"])  # two messages, no clear winner: no ordering to learn
+
+    def test_p_vs_guessing(self):
+        recs = [metrics.score_experiment([0.01, 0.02], [[0, 1]]) for _ in range(10)]
+        self.assertAlmostEqual(metrics.p_vs_guessing(recs), 0.5 ** 10)
+
+    def test_stability(self):
+        self.assertEqual(metrics.score_experiment([1, 2, 3], [[1, 2, 3], [2, 4, 9]])["stable"], 1)
+        self.assertEqual(metrics.score_experiment([1, 2, 3], [[1, 2, 3], [2, 1, 9]])["stable"], 0)
+
+    def test_aggregate_and_ci(self):
+        recs = [metrics.score_experiment([0.01, 0.02], [[0, 1]]) for _ in range(30)]
+        recs += [metrics.score_experiment([0.01, 0.02], [[1, 0]]) for _ in range(10)]
+        s = metrics.summarize(recs, n_boot=300)
+        self.assertAlmostEqual(s["winner_accuracy"]["value"], 0.75)
+        lo, hi = s["winner_accuracy"]["ci"]
+        self.assertTrue(lo < 0.75 < hi)
+        self.assertAlmostEqual(s["lift_captured"]["value"], 0.5)
+        h = metrics.head_to_head(recs, list(reversed(recs)), n_boot=200)
+        self.assertAlmostEqual(h["diff"], 0.0)
+
+
+class Loading(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def p(self, name):
+        return os.path.join(self.tmp, name)
+
+    def test_wide_example(self):
+        ds = load(ROOT / "examples/wide_rate.csv")
+        self.assertEqual(ds.layout, "wide")
+        self.assertEqual([e.id for e in ds.experiments],
+                         ["t-001", "t-002", "t-003", "t-004", "t-005", "t-006"])
+        self.assertAlmostEqual(ds.outcomes["t-001"]["B"].rate, 0.029)
+        self.assertEqual(ds.experiments[0].variants[0].text, "Your order ships free today")
+
+    def test_long_example_counts(self):
+        ds = load(ROOT / "examples/long_counts.csv")
+        self.assertEqual(len(ds.experiments), 6)
+        self.assertEqual(ds.outcomes["t-003"]["B"].trials, 20000)
+
+    def test_klaviyo_style(self):
+        path = write_csv(self.p("k.csv"),
+                         ["Campaign Name", "Variant Name", "Subject", "Total Recipients",
+                          "Successful Deliveries", "Unique Clicks", "Click Rate"],
+                         [["Spring", "Variation A", "Hello", "1,020", "1,000", "30", "3.0%"],
+                          ["Spring", "Variation B", "Hi there", "1,020", "1,000", "45", "4.5%"],
+                          ["Newsletter", "", "Monthly news", "5000", "4900", "100", "2.0%"]])
+        ds = load(path, source="klaviyo")
+        self.assertEqual(len(ds.experiments), 1)
+        self.assertEqual(ds.mapping["delivered"], "Successful Deliveries")
+        self.assertAlmostEqual(ds.outcomes["Spring"]["Variation B"].rate, 0.045)
+        self.assertEqual(ds.set_aside["not an A/B test (one distinct creative)"], 1)
+
+    def test_salesforce_style_and_metric_switch(self):
+        path = write_csv(self.p("s.csv"),
+                         ["JobID", "AB Test Name", "EmailSubject", "NumberSent",
+                          "NumberDelivered", "UniqueClicks", "UniqueOpens"],
+                         [["101", "Test 1", "Save now", "2000", "1900", "38", "500"],
+                          ["102", "Test 1", "Your savings inside", "2000", "1900", "57", "400"]])
+        ds = load(path, source="salesforce")
+        self.assertEqual(ds.mapping["text"], "EmailSubject")
+        self.assertAlmostEqual(ds.outcomes["Test 1"]["102"].rate, 57 / 1900)
+        opens = load(path, source="salesforce", metric="open")
+        self.assertAlmostEqual(opens.outcomes["Test 1"]["101"].rate, 500 / 1900)
+
+    def test_sailthru_style_with_map(self):
+        path = write_csv(self.p("st.csv"),
+                         ["blast_id", "name", "subject", "email_count", "click_unique"],
+                         [["1", "Promo wk12", "A", "1000", "10"],
+                          ["2", "Promo wk12", "B", "1000", "25"]])
+        ds = load(path, source="sailthru")
+        self.assertEqual(ds.mapping["experiment"], "name")
+        self.assertAlmostEqual(ds.outcomes["Promo wk12"]["2"].rate, 0.025)
+
+    def test_same_creative_sent_to_segments_is_pooled(self):
+        path = write_csv(self.p("d.csv"), ["test", "text", "clicks", "delivered"],
+                         [["t", "A", "10", "1000"], ["t", "A", "30", "1000"],
+                          ["t", "B", "25", "1000"]])
+        ds = load(path)
+        rates = sorted(o.rate for o in ds.outcomes["t"].values())
+        self.assertEqual(rates, [0.02, 0.025])
+
+    def test_percent_column_without_sign(self):
+        path = write_csv(self.p("r.csv"), ["test", "text", "ctr"],
+                         [["t", "A", "2.5"], ["t", "B", "3.5"]])
+        self.assertAlmostEqual(load(path).outcomes["t"]["v" + _h("A")].rate, 0.025)
+
+    def test_qualification(self):
+        path = write_csv(self.p("q.csv"), ["test", "text", "clicks", "delivered"],
+                         [["tie", "A", "10", "1000"], ["tie", "B", "10", "1000"],
+                          ["small", "A", "1", "50"], ["small", "B", "3", "50"],
+                          ["ok", "A", "10", "1000"], ["ok", "B", "20", "1000"]])
+        ds = load(path, min_trials=100)
+        self.assertEqual([e.id for e in ds.experiments], ["ok"])
+        self.assertEqual(sum(ds.set_aside.values()), 2)
+
+    def test_helpful_error(self):
+        path = write_csv(self.p("e.csv"), ["foo", "bar"], [["1", "2"]])
+        with self.assertRaises(DataError) as ctx:
+            load(path)
+        self.assertIn("--map", str(ctx.exception))
+
+
+def _h(text):
+    import hashlib
+    return hashlib.sha1(json.dumps((("text", text),)).encode()).hexdigest()[:10]
+
+
+class Spy(scorers.Scorer):
+    name = "spy"
+
+    def __init__(self):
+        self.seen = []
+
+    def score(self, exp, run=0):
+        self.seen.append(exp)
+        return [float(len(v.text)) for v in exp.variants]
+
+
+class Pacing(unittest.TestCase):
+    """How many calls a run had in flight is part of what the run was."""
+
+    class Net(Spy):
+        name, cacheable = "net", True
+
+    class Local(Spy):
+        name, cacheable = "local", False
+
+    def workers(self, scorer, concurrency):
+        ds = load(ROOT / "examples/long_counts.csv")
+        used = {}
+        harness.score_all(ds.experiments, [scorer], concurrency=concurrency,
+                          quiet=True, workers_used=used)
+        return used[scorer.name]
+
+    def test_a_network_scorer_runs_on_the_threads_it_was_given(self):
+        self.assertEqual(self.workers(self.Net(), 4), 4)
+        self.assertEqual(self.workers(self.Net(), 1), 1)
+
+    def test_a_local_scorer_is_never_parallelised(self):
+        self.assertEqual(self.workers(self.Local(), 4), 1)
+
+    def test_the_run_records_the_pacing_only_when_there_was_any(self):
+        tmp = tempfile.mkdtemp()
+        self.assertEqual(main(["run", str(ROOT / "examples/long_counts.csv"),
+                               "--scorer", "column:internal_score",
+                               "--bootstrap", "0", "--out", tmp]), 0)
+        meta = json.loads(Path(tmp, "results.json").read_text())["meta"]
+        self.assertIn("concurrency", meta)       # the key is always there …
+        self.assertIsNone(meta["concurrency"])   # … and null when nothing was paced
+
+
+class Protocol(unittest.TestCase):
+    def test_scorer_never_receives_outcomes(self):
+        ds = load(ROOT / "examples/long_counts.csv")
+        spy = Spy()
+        harness.score_all(ds.experiments, [spy], quiet=True)
+        for exp in spy.seen:
+            self.assertIsInstance(exp, BlindExperiment)
+            blob = repr(exp)
+            for outs in ds.outcomes.values():
+                for o in outs.values():
+                    self.assertNotIn(str(int(o.successes)), blob)
+        self.assertFalse(any("rate" in f or "outcome" in f
+                             for f in BlindExperiment.__dataclass_fields__))
+
+    def test_reveal_requires_lock(self):
+        sealed = harness.SealedOutcomes({})
+        with self.assertRaises(harness.ProtocolError):
+            sealed.reveal({})
+
+    def test_two_step_and_tamper_detection(self):
+        tmp = tempfile.mkdtemp()
+        blind = write_csv(os.path.join(tmp, "blind.csv"), ["test", "variant_id", "text"],
+                          [["t1", "A", "short"], ["t1", "B", "a much longer line"],
+                           ["t2", "A", "tiny"], ["t2", "B", "quite a bit longer"]])
+        full = write_csv(os.path.join(tmp, "full.csv"),
+                         ["test", "variant_id", "text", "clicks", "delivered"],
+                         [["t1", "A", "short", "10", "1000"],
+                          ["t1", "B", "a much longer line", "30", "1000"],
+                          ["t2", "A", "tiny", "40", "1000"],
+                          ["t2", "B", "quite a bit longer", "20", "1000"]])
+        run = os.path.join(tmp, "run")
+        self.assertEqual(main(["predict", blind, "--scorer", "length", "--out", run]), 0)
+        self.assertEqual(main(["evaluate", run, full, "--bootstrap", "50"]), 0)
+        res = json.loads(Path(run, "results.json").read_text())["result"]
+        acc = res["scorers"]["shortest-wins"]["winner_accuracy"]["value"]
+        self.assertEqual(acc, 0.5)
+        with open(os.path.join(run, "predictions.jsonl"), "a") as f:
+            f.write("\n")
+        self.assertEqual(main(["evaluate", run, full]), 2)
+
+    def test_run_with_column_py_and_cmd_baselines(self):
+        tmp = tempfile.mkdtemp()
+        code = main(["run", str(ROOT / "examples/long_counts.csv"),
+                     "--scorer", "column:internal_score",
+                     "--baseline", f"mine=py:{ROOT / 'examples/my_model.py'}:score",
+                     "--baseline", f"shell=cmd:{ROOT / 'examples/score.sh'}",
+                     "--bootstrap", "50", "--out", tmp])
+        self.assertEqual(code, 0)
+        res = json.loads(Path(tmp, "results.json").read_text())["result"]
+        self.assertEqual(res["experiments"], 6)
+        self.assertEqual(set(res["scorers"]),
+                         {"internal_score", "mine", "shell"})
+
+    def test_wide_file_with_per_variant_score_columns(self):
+        tmp = tempfile.mkdtemp()
+        self.assertEqual(main(["run", str(ROOT / "examples/wide_rate.csv"), "--scorer",
+                               "column:model_score", "--bootstrap", "50", "--out", tmp]), 0)
+        res = json.loads(Path(tmp, "results.json").read_text())["result"]
+        acc = res["scorers"]["model_score"]["winner_accuracy"]["value"]
+        self.assertAlmostEqual(acc, 1 / 2)
+
+    def test_demo(self):
+        self.assertEqual(main(["demo", "--tests", "60", "--bootstrap", "50",
+                               "--out", tempfile.mkdtemp()]), 0)
+
+
+class Workbook(unittest.TestCase):
+    """The harness must reproduce the numbers of Persado's model-evaluation workbook."""
+
+    EXPECTED = {"calls_the_winner": 2 / 3, "rank_correlation": 0.612056372482123,
+                "stability": 1.0}  # from recalculating the workbook's Worked Example sheet
+
+    def check(self, path, extra=()):
+        tmp = tempfile.mkdtemp()
+        self.assertEqual(main(["run", str(path), "--scorer", "workbook", "--bootstrap", "50",
+                               "--out", tmp, *extra]), 0)
+        s = json.loads(Path(tmp, "results.json").read_text())["result"]["scorers"]["Persado"]
+        for metric, value in self.EXPECTED.items():
+            self.assertAlmostEqual(s[metric]["value"], value, places=9)
+        self.assertEqual((s["judged"], s["tied"], s["too_close"]), (3, 1, 1))
+
+    def test_worked_example_csv(self):
+        self.check(ROOT / "examples/worked_example.csv")
+
+    def test_worked_example_xlsx_layout(self):
+        try:
+            import openpyxl
+        except ImportError:
+            self.skipTest("openpyxl not installed")
+        rows = list(csv.reader(open(ROOT / "examples/worked_example.csv")))[1:]
+        wb = openpyxl.Workbook()
+        em = wb.active
+        em.title = "Enter messages"
+        em["A2"], em["B2"], em["A3"], em["B3"] = "Channel", "Email Subject Line", "Industry", "FS"
+        sr = wb.create_sheet("Score vs Response")
+        sr["A13"], sr["P13"] = "Campaign", "Run 1"
+        for i, r in enumerate(rows, 14):
+            em.cell(i, 1, r[0]); em.cell(i, 2, r[1])
+            sr.cell(i, 1, f"='Enter messages'!A{i}")
+            sr.cell(i, 4, int(r[2])); sr.cell(i, 5, int(r[3]))
+            for k in range(5):
+                sr.cell(i, 16 + k, float(r[4 + k]))
+        path = os.path.join(tempfile.mkdtemp(), "wb.xlsx")
+        wb.save(path)
+        self.check(path)
+        self.assertEqual(load(path).experiments[0].channel, "Email Subject Line")
+
+
+class LLMPrompt(unittest.TestCase):
+    def test_prompt_has_content_but_no_results(self):
+        from persado_benchmark import prompts
+        ds = load(ROOT / "examples/worked_example.csv")
+        text = prompts.render_batch(ds.experiments, "click")
+        self.assertIn("Your February statement is ready", text)
+        self.assertIn("click-through rate", text)
+        for outs in ds.outcomes.values():
+            for o in outs.values():
+                self.assertNotIn(str(int(o.successes)), text)
+                self.assertNotIn(str(int(o.trials)), text)
+        single = prompts.render_single(ds.experiments[0], "click")
+        self.assertIn("exactly 2 numbers", single)
+        self.assertNotIn("{", single.replace('{"scores"', ""))  # no unfilled placeholders
+
+    def test_paste_flow_round_trip(self):
+        from persado_benchmark import prompts
+        tmp = tempfile.mkdtemp()
+        src = str(ROOT / "examples/worked_example.csv")
+        self.assertEqual(main(["prompt", src, "--batch", "2", "--out", tmp]), 0)
+        self.assertEqual(len(list(Path(tmp).glob("prompt_*.txt"))), 3)
+        ds = load(src)
+        # a chatty assistant: fences, commentary, and scores that prefer longer messages
+        reply = "Sure! Here you go:\n```json\n" + "\n".join(
+            json.dumps({"test": prompts.test_key(e), "scores": [len(v.text) for v in e.variants]})
+            for e in ds.experiments) + "\n```\nLet me know if you need anything else."
+        Path(tmp, "replies.txt").write_text(reply)
+        out = tempfile.mkdtemp()
+        self.assertEqual(main(["run", src, "--scorer", "workbook", "--baseline",
+                               f"LLM=reply:{tmp}/replies.txt", "--bootstrap", "50",
+                               "--out", out]), 0)
+        res = json.loads(Path(out, "results.json").read_text())["result"]
+        self.assertIn("LLM", res["scorers"])
+        self.assertIn("LLM", res["head_to_head"])
+
+    def test_template(self):
+        path = os.path.join(tempfile.mkdtemp(), "t.csv")
+        self.assertEqual(main(["template", "--out", path]), 0)
+        self.assertEqual(len(load(path, need_outcomes=False).experiments), 2)
+
+
+class FakePersado(BaseHTTPRequestHandler):
+    """POST /v1/performance as the reference documents it.
+
+    Synchronous; ``results[i]`` echoes the variant's text and carries a
+    two-decimal ``performance``. Each score is 50 + the text's length + 0.4, so
+    rounding lands on a whole number a test can predict.
+    """
+    requests = []
+    throttle = 0                   # when > 0, that many POSTs are answered 429 first
+    throttle_code = "rate_limited"
+    reverse = False                # answer with the results in reverse order
+
+    def _send(self, code, payload, headers=()):
+        body = json.dumps(payload).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        for k, v in headers:
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        FakePersado.requests.append((dict(self.headers), body, self.path))
+        if self.path != "/v1/performance":
+            return self._send(404, {"error": {"code": "not_found"}})
+        if FakePersado.throttle > 0:
+            FakePersado.throttle -= 1
+            code = FakePersado.throttle_code
+            return self._send(429, {"error": {"code": code, "message": code}},
+                              [("Retry-After", "0")] if code == "rate_limited" else [])
+        if not 1 <= len(body.get("variants", [])) <= 10:
+            return self._send(400, {"error": {"code": "invalid_request"}})
+        texts = ["\n".join(tp.values()) for tp in body["variants"]]
+        if any("@" in t for t in texts):
+            return self._send(422, {"error": {"code": "sensitive_data_detected"}})
+        results = [{"text": t, "performance": round(50 + len(t) + 0.4, 2)} for t in texts]
+        if FakePersado.reverse:
+            results.reverse()
+        self._send(200, {"model": "SL", "resolvedLanguage": "en",
+                         "localeSource": "account_language", "clientModel": False,
+                         "results": results})
+
+    def log_message(self, *a):
+        pass
+
+
+def variants(*texts):
+    from persado_benchmark.data import Variant
+    return tuple(Variant(f"v{i}", (("text", t),)) for i, t in enumerate(texts))
+
+
+class PersadoClient(unittest.TestCase):
+    def setUp(self):
+        os.environ["NO_PROXY"] = os.environ["no_proxy"] = "127.0.0.1,localhost"
+        FakePersado.requests, FakePersado.throttle = [], 0
+        FakePersado.throttle_code, FakePersado.reverse = "rate_limited", False
+        scorers.RATE_LIMIT.clear()
+        self.server = HTTPServer(("127.0.0.1", 0), FakePersado)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def client(self, **kw):
+        kw.setdefault("api_key", "k")
+        kw.setdefault("account", "Acme Bank")
+        kw.setdefault("url", self.url)
+        return scorers.PersadoScorer(**kw)
+
+    def test_request_carries_content_and_account_only(self):
+        ds = load(ROOT / "examples/long_counts.csv")
+        exp = ds.experiments[2]
+        s = self.client(channel="email subject line", industry="Financial Services",
+                        country="US", language="en")
+        self.assertEqual(s.score(exp), [50.0 + len(v.text) for v in exp.variants])
+        headers, body, path = FakePersado.requests[-1]
+        self.assertEqual(headers["Authorization"], "Bearer k")
+        self.assertEqual(path, "/v1/performance")
+        self.assertEqual(set(body), {"channel", "account", "variants"})
+        self.assertEqual(body["channel"], "EMAIL_SUBJECT")          # alias resolved
+        self.assertEqual(body["account"], {"name": "Acme Bank", "industry": "FINANCIAL_SERVICES",
+                                           "country": "US", "language": "en"})
+        self.assertEqual(body["variants"], [{"text": v.text} for v in exp.variants])
+
+    def test_an_endpoint_url_is_reduced_to_its_base(self):
+        """PERSADO_API_URL is the base; a pasted endpoint URL is reduced to it."""
+        for given in (self.url, self.url + "/", self.url + "/v1/performance",
+                      self.url + "/v1/catalogue", self.url + "/v1/performance?x=1"):
+            self.assertEqual(self.client(url=given).url, self.url + "/v1/performance", given)
+
+    def test_more_than_ten_variants_are_split_across_calls(self):
+        exp = BlindExperiment("T", variants(*["m" * (i + 1) for i in range(13)]),
+                              "EMAIL_SUBJECT")
+        self.assertEqual(self.client().score(exp), [50.0 + (i + 1) for i in range(13)])
+        self.assertEqual([len(b["variants"]) for _, b, _ in FakePersado.requests], [10, 3])
+
+    def test_two_decimals_are_rounded_half_up(self):
+        r = scorers.round_half_up
+        self.assertEqual([r(64.5), r(64.49), r(64.51), r(22.22), r(0.5), r(1.5), r(2.5),
+                          r(99.99), r(0), r(100)],
+                         [65, 64, 65, 22, 1, 2, 3, 100, 0, 100])
+
+    def test_scores_that_round_to_the_same_integer_tie(self):
+        """The workbook sees integers; 64.6 and 65.4 are the same score there."""
+        resp = {"results": [{"text": "a", "performance": 64.6},
+                            {"text": "b", "performance": 65.4}]}
+        self.assertEqual(self.client().parse_response(resp, variants("a", "b")), [65.0, 65.0])
+
+    def test_null_performance_is_not_read_as_zero(self):
+        resp = {"results": [{"text": "a", "performance": 22.22},
+                            {"text": "b", "performance": None}]}
+        with self.assertRaises(scorers.ScorerError) as cm:
+            self.client().parse_response(resp, variants("a", "b"))
+        self.assertIn("not a zero", str(cm.exception))
+
+    def test_a_result_count_that_does_not_match_is_refused(self):
+        with self.assertRaises(scorers.ScorerError):
+            self.client().parse_response({"results": [{"text": "a", "performance": 50}]},
+                                         variants("a", "b"))
+
+    def test_results_out_of_order_are_refused_not_misattributed(self):
+        FakePersado.reverse = True
+        with self.assertRaises(scorers.ScorerError) as cm:
+            self.client().score(BlindExperiment("T", variants("short", "a longer one")))
+        self.assertIn("out of order", str(cm.exception))
+
+    def test_an_echo_the_service_normalised_is_still_read_by_position(self):
+        resp = {"results": [{"text": "Hello  world", "performance": 40},
+                            {"text": "b", "performance": 60}]}
+        self.assertEqual(self.client().parse_response(resp, variants("Hello world", "b")),
+                         [40.0, 60.0])
+
+    def test_personal_data_is_refused_with_the_api_error_code(self):
+        with self.assertRaises(scorers.ScorerError) as cm:
+            self.client().score(BlindExperiment("T", variants("write to a@b.com", "hi")))
+        self.assertIn("422", str(cm.exception))
+        self.assertIn("sensitive_data_detected", str(cm.exception))
+
+    def one_variant(self, text):
+        return BlindExperiment(id="e1", channel="EMAIL_SUBJECT", variants=variants(text))
+
+    def test_a_run_records_the_calls_it_had_in_flight(self):
+        tmp = tempfile.mkdtemp()
+        csv_path = os.path.join(tmp, "tests.csv")
+        write_csv(csv_path, ["experiment_id", "text", "unique_clicks", "delivered"],
+                  [[f"t{i}", f"message {i}{v}", 100 + i * 10 + v, 5000]
+                   for i in range(4) for v in (0, 1)])
+        env = {k: os.environ.get(k) for k in ("PERSADO_API_KEY", "PERSADO_API_URL")}
+        os.environ["PERSADO_API_KEY"], os.environ["PERSADO_API_URL"] = "k", self.url
+        try:
+            out = os.path.join(tmp, "run")
+            self.assertEqual(main(["run", csv_path, "--scorer", "persado",
+                                   "--account", "Acme Bank", "--concurrency", "3",
+                                   "--no-cache", "--bootstrap", "0", "--out", out]), 0)
+        finally:
+            for k, v in env.items():
+                os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+        meta = json.loads(Path(out, "results.json").read_text())["meta"]
+        self.assertEqual(meta["concurrency"], 3)
+        self.assertIn("3 calls at a time", Path(out, "report.md").read_text())
+
+    def test_a_rate_limited_call_is_waited_out_not_lost(self):
+        FakePersado.throttle = 3
+        s = self.client()
+        got = s.score(self.one_variant("hello"))
+        self.assertEqual(len(got), 1)
+        self.assertEqual(len(FakePersado.requests), 4)   # 3 refused, 1 served
+
+    def test_a_rate_limit_that_never_lifts_says_what_to_do(self):
+        FakePersado.throttle = scorers.RATE_LIMIT_RETRIES + 1
+        s = self.client()
+        with self.assertRaises(scorers.ScorerError) as cm:
+            s.score(self.one_variant("hi"))
+        self.assertIn("429", str(cm.exception))
+        self.assertIn("rate_limited", str(cm.exception))
+        self.assertIn("--concurrency 1", str(cm.exception))
+
+    def test_an_exhausted_quota_is_not_retried(self):
+        """quota_exhausted has no Retry-After: waiting cannot help, so do not wait."""
+        FakePersado.throttle, FakePersado.throttle_code = 100, "quota_exhausted"
+        with self.assertRaises(scorers.QuotaExhausted) as cm:
+            self.client().score(self.one_variant("hi"))
+        self.assertEqual(len(FakePersado.requests), 1)
+        self.assertIn("run quota is used up", str(cm.exception))
+
+    def test_an_exhausted_quota_stops_the_run(self):
+        """Every remaining call would be refused, so the run ends at the first."""
+        FakePersado.throttle, FakePersado.throttle_code = 100, "quota_exhausted"
+        tmp = tempfile.mkdtemp()
+        csv_path = os.path.join(tmp, "tests.csv")
+        write_csv(csv_path, ["experiment_id", "text", "unique_clicks", "delivered"],
+                  [[f"t{i}", f"message {i}{v}", 100 + i * 10 + v, 5000]
+                   for i in range(20) for v in (0, 1)])
+        env = {k: os.environ.get(k) for k in ("PERSADO_API_KEY", "PERSADO_API_URL")}
+        os.environ["PERSADO_API_KEY"], os.environ["PERSADO_API_URL"] = "k", self.url
+        try:
+            out = os.path.join(tmp, "run")
+            code = main(["run", csv_path, "--scorer", "persado", "--account", "Acme Bank",
+                         "--concurrency", "1", "--no-cache", "--out", out])
+        finally:
+            for k, v in env.items():
+                os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+        self.assertEqual(code, 2)
+        # 40 calls were queued. The worker may pick up the next one before the
+        # first refusal is seen, so at most one more than the calls in flight.
+        self.assertLessEqual(len(FakePersado.requests), 2)
+        self.assertFalse(Path(out, "lock.json").exists())
+
+    def test_one_workers_rate_limit_holds_the_others_back(self):
+        scorers.RATE_LIMIT.hold(0.4)
+        started = time.monotonic()
+        s = self.client()
+        s.score(self.one_variant("hi"))
+        self.assertGreaterEqual(time.monotonic() - started, 0.4)
+
+    def test_missing_api_key(self):
+        os.environ.pop("PERSADO_API_KEY", None)
+        with self.assertRaises(scorers.ScorerError):
+            scorers.PersadoScorer(url=self.url)
+
+    def test_account_from_the_file_wins_over_the_flag(self):
+        from persado_benchmark.data import BlindExperiment, Variant
+        v = (Variant("a", (("text", "one"),)), Variant("b", (("text", "two"),)))
+        s = self.client(account="Flag Brand")
+        self.assertEqual(
+            s.build_request(BlindExperiment("T", v, "EMAIL_SUBJECT", None, "File Brand"))
+             ["account"]["name"], "File Brand")
+        self.assertEqual(
+            s.build_request(BlindExperiment("T", v, "EMAIL_SUBJECT", None, None))
+             ["account"]["name"], "Flag Brand")
+
+    def test_no_account_anywhere_is_refused_before_any_call(self):
+        from persado_benchmark.data import BlindExperiment, Variant
+        v = (Variant("a", (("text", "one"),)),)
+        s = scorers.PersadoScorer(api_key="k", url=self.url)        # no account at all
+        with self.assertRaises(scorers.ScorerError) as cm:
+            s.build_request(BlindExperiment("T", v, "EMAIL_SUBJECT", None, None))
+        self.assertIn("--account", str(cm.exception))
+        self.assertEqual(FakePersado.requests, [])                  # nothing was sent
+
+    def run_cli(self, csv_path, *extra):
+        env = {k: os.environ.get(k) for k in ("PERSADO_API_KEY", "PERSADO_API_URL")}
+        os.environ["PERSADO_API_KEY"], os.environ["PERSADO_API_URL"] = "k", self.url
+        out = os.path.join(tempfile.mkdtemp(), "run")
+        try:
+            code = main(["run", str(csv_path), "--scorer", "persado", "--no-cache",
+                         "--runs", "1", "--bootstrap", "0", "--out", out, *extra])
+        finally:
+            for k, v in env.items():
+                os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+        return code, Path(out)
+
+    def brand_file(self, brands):
+        path = os.path.join(tempfile.mkdtemp(), "tests.csv")
+        write_csv(path, ["brand", "experiment_id", "text", "unique_clicks", "delivered"],
+                  [[b, f"t{i}", f"message {i}{v}", 100 + 50 * v, 5000]
+                   for i, b in enumerate(brands) for v in (0, 1)])
+        return path
+
+    def test_a_small_file_with_no_brand_is_refused_not_reported_empty(self):
+        """It used to exit 0 with an empty report: three failures never reach
+        the five-in-a-row abort."""
+        code, out = self.run_cli(ROOT / "examples/long_counts.csv", "--limit", "3")
+        self.assertEqual(code, 2)
+        self.assertEqual(FakePersado.requests, [])
+        self.assertFalse((out / "lock.json").exists())
+
+    def test_blank_account_cells_are_named_not_dropped_from_the_headline(self):
+        """It used to score the rest and drop these from the headline."""
+        import contextlib
+        import io
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code, out = self.run_cli(self.brand_file(["", "Acme Bank", "", "Acme Bank"]))
+        self.assertEqual(code, 2)
+        self.assertEqual(FakePersado.requests, [])
+        self.assertIn("2 of 4 tests have no brand", err.getvalue())
+        self.assertIn("t0, t2", err.getvalue())
+
+    def test_the_flag_fills_blank_account_cells(self):
+        code, out = self.run_cli(self.brand_file(["", "Acme Bank"]), "--account", "Flag Brand")
+        self.assertEqual(code, 0)
+        self.assertEqual(sorted(b["account"]["name"] for _, b, _ in FakePersado.requests),
+                         ["Acme Bank", "Flag Brand"])
+
+    def test_two_brands_do_not_share_a_cached_score(self):
+        from persado_benchmark.data import BlindExperiment, Variant
+        v = (Variant("a", (("text", "one"),)),)
+        a = BlindExperiment("T", v, "EMAIL_SUBJECT", None, "Brand A")
+        b = BlindExperiment("T", v, "EMAIL_SUBJECT", None, "Brand B")
+        with tempfile.TemporaryDirectory() as tmp:
+            cached = scorers.Cached(self.client(), Path(tmp))
+            cached.score(a, 0)
+            cached.score(b, 0)
+        self.assertEqual([body["account"]["name"] for _, body, _ in FakePersado.requests],
+                         ["Brand A", "Brand B"])
+
+
+if __name__ == "__main__":
+    unittest.main()
