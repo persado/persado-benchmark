@@ -19,7 +19,8 @@ prefer it to `PYTHONPATH`. `tests/__init__.py` exists so that discovery works â€
 don't delete it.
 
 Releasing: the version lives only in `src/persado_benchmark/__init__.py`. Bump
-it, commit, push a tag `vX.Y.Z`; `.github/workflows/release.yml` tests,
+it and add the version's entry to `CHANGELOG.md` in the same commit. Pushing a
+tag `vX.Y.Z` publishes, so push one only to release: `.github/workflows/release.yml` tests,
 checks the tag against the version, builds, and publishes to PyPI by trusted
 publishing. It refuses while `LICENSE` is MIT (commercial use is ruled out).
 Running the workflow by hand sends the build to TestPyPI instead. The sdist
