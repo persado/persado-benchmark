@@ -220,12 +220,38 @@ for the paste flow, repeat in fresh chats and pass the reply files comma separat
 
 ## Compare with your own model
 
+If you already predict which message will win, put your model in the run as a
+baseline. It gets exactly what Persado gets — the messages, channel, industry
+and brand, never the results — its predictions are locked alongside Persado's,
+and the report measures both the same way, side by side, with a head-to-head
+line saying which one called more winners and whether the gap is more than
+chance.
+
+Your model can come in four ways:
+
 ```bash
---baseline internal=column:model_score           # scores already logged in your file
---baseline internal=py:my_model.py:score         # score(texts, context) -> list of numbers
---baseline internal="cmd:node score.js"          # JSON on stdin, JSON list on stdout
---baseline length                                # "shortest wins" sanity floor
+--baseline internal=column:model_score                # scores already logged in your file
+--baseline internal=py:examples/my_model.py:score     # a Python function
+--baseline internal="cmd:./examples/score.sh"         # any program, in any language
+--baseline length                                     # "shortest wins" sanity floor
 ```
+
+The two files in [`examples/`](https://github.com/persado/persado-benchmark/tree/main/examples)
+are working starting points; copy one and replace its scoring with a call to
+your model:
+
+- [`my_model.py`](https://github.com/persado/persado-benchmark/blob/main/examples/my_model.py)
+  defines `score(texts, context)`, which returns one number per message,
+  higher meaning predicted to perform better. Its placeholder counts urgency
+  words.
+- [`score.sh`](https://github.com/persado/persado-benchmark/blob/main/examples/score.sh)
+  reads one test as JSON on stdin and prints a JSON list of scores. Its
+  placeholder scores by length.
+
+Both receive the same context for each test: `experiment_id`, `channel`,
+`industry`, `account`, and `variants`, each with its `id`, `text`, and all
+its content parts (text, preheader and so on) as `fields`. Scores are only compared within a test, so
+any scale works.
 
 `--scorer` takes the same specs. `--scorer workbook` uses the scores in a
 model-evaluation workbook that Persado has already returned, so the LLM
