@@ -8,7 +8,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-from persado_benchmark import harness, metrics, scorers
+from persado_benchmark import harness, metrics, report, scorers
 from persado_benchmark.cli import main
 from persado_benchmark.data import BlindExperiment, DataError, load
 
@@ -725,6 +725,28 @@ class PersadoClient(unittest.TestCase):
         self.assertEqual(meta["rate_limited"], {"responses": 2, "paused_seconds": 0})
         self.assertIn("rate limited 2×", (out / "report.md").read_text())
 
+    def test_a_run_at_the_default_records_one_call_at_a_time(self):
+        """At one call at a time the run used to record no pacing at all, and the
+        summary said "1 calls at a time" and "1 time(s)"."""
+        import contextlib
+        import io
+        FakePersado.codes = ["rate_limited"]
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code, out = self.run_cli(self.brand_file(["Acme Bank"]))
+        self.assertEqual(code, 0)
+        meta = json.loads((out / "results.json").read_text())["meta"]
+        self.assertEqual(meta["concurrency"], 1)
+        self.assertIn("1 call at a time", (out / "report.md").read_text())
+        self.assertIn("Rate limited 1 time; ", err.getvalue())
+        self.assertIn("at 1 call at a time.", err.getvalue())
+
+    def test_counts_read_as_english(self):
+        self.assertEqual(report.calls_at_a_time(1), "1 call at a time")
+        self.assertEqual(report.calls_at_a_time(4), "4 calls at a time")
+        self.assertEqual(report.times(1), "1 time")
+        self.assertEqual(report.times(61), "61 times")
+
     def test_a_run_never_rate_limited_says_so_quietly(self):
         code, out = self.run_cli(self.brand_file(["Acme Bank"]))
         meta = json.loads((out / "results.json").read_text())["meta"]
@@ -740,7 +762,7 @@ class PersadoClient(unittest.TestCase):
         with contextlib.redirect_stderr(err):
             code, out = self.run_cli(self.brand_file(["Acme Bank"]), "--concurrency", "1")
         self.assertEqual(code, 2)
-        self.assertIn("Rate limited 1 time(s)", err.getvalue())
+        self.assertIn("Rate limited 1 time;", err.getvalue())
         self.assertIn("quota_exhausted", err.getvalue())
         self.assertIn("Nothing was cached (--no-cache)", err.getvalue())
 

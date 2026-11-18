@@ -37,7 +37,7 @@ class SealedOutcomes:
 
 
 def score_all(experiments: List[BlindExperiment], scorers: List[Scorer], runs: int = 1,
-              concurrency: int = 4, quiet: bool = False,
+              concurrency: int = 1, quiet: bool = False,
               workers_used: Optional[Dict[str, int]] = None):
     """Returns (predictions, failures). predictions[scorer][experiment_id] = [run scores].
 

@@ -117,7 +117,10 @@ verified.
   and the run stops rather than being refused on every remaining test. Scores
   already received are in the cache.
 
-Runs make 4 calls at a time by default (`--concurrency`). A `rate_limited`
-answer slows a run down rather than failing it, since every worker waits it
-out together. If a run keeps meeting `rate_limited`, or ends with tests failed
-on `429`, lower `--concurrency` to match your key's bucket.
+Runs make one call at a time by default (`--concurrency`). The key's rate
+limit sets how fast a run goes, not the number of calls in flight: a run
+that keeps meeting `rate_limited` at one call at a time will not go faster at
+four, it only collects more refusals. A `rate_limited` answer slows a run down
+rather than failing it, since every worker waits it out together. Raise
+`--concurrency` only for a key whose limit allows it, and lower it again if a
+run ends with tests failed on `429`.

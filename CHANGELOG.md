@@ -16,8 +16,12 @@ middle number goes up for any change in what a run does or reports.
   paused for it: printed when scoring ends, even if the run then fails, and
   stored as `meta.rate_limited` in `results.json` and on the report's data
   line.
-- The advice for a rate-limited run is to lower `--concurrency`, which stays
-  at 4 by default; it used to be to drop to 1.
+- `--concurrency` defaults to 1; it was 4. The key's rate limit sets a run's
+  pace: on a live key, 30 calls took the same 334 seconds at 4 calls at a
+  time as at 1, and met the limit 61 times instead of 25.
+- A run at one call at a time records its pacing in `meta.concurrency` and on
+  the report's data line; it used to record nothing. The summary no longer
+  says "1 calls at a time" or "1 time(s)".
 - When the run quota is used up, the message says whether scores already
   received were cached. It used to say they were even under `--no-cache`.
 

@@ -22,6 +22,14 @@ def _ci(cell: dict, fmt) -> str:
     return f"{fmt(cell['value'])} [{fmt(lo).rstrip('%')}, {fmt(hi).rstrip('%')}]"
 
 
+def calls_at_a_time(n: int) -> str:
+    return f"{n} call{'' if n == 1 else 's'} at a time"
+
+
+def times(n: int) -> str:
+    return f"{n:,} time{'' if n == 1 else 's'}"
+
+
 def _p(p: float) -> str:
     return "p < 0.001" if p < 0.001 else f"p = {p:.3f}"
 
@@ -60,7 +68,7 @@ def render(result: dict, meta: dict, markdown: bool = False) -> str:
     bits = [b for b in (meta.get("source"), meta.get("metric") and f"outcome: {meta['metric']}",
                         meta.get("runs") and f"{meta['runs']} runs per scorer",
                         meta.get("concurrency")
-                        and f"{meta['concurrency']} calls at a time",
+                        and calls_at_a_time(meta["concurrency"]),
                         (meta.get("rate_limited") or {}).get("responses")
                         and f"rate limited {meta['rate_limited']['responses']:,}× "
                             f"({meta['rate_limited']['paused_seconds']:g}s paused)") if b]

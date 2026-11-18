@@ -47,7 +47,9 @@ def _score_args(p):
                    help="score each test N times to measure ranking stability (default: 5)")
     p.add_argument("--llm-prompt", metavar="FILE",
                    help="use your own prompt template for llm: baselines")
-    p.add_argument("--concurrency", type=int, default=4)
+    p.add_argument("--concurrency", type=int, default=1,
+                   help="calls to Persado in flight at once (default: 1); the "
+                        "key's rate limit sets the pace, so more rarely helps")
     p.add_argument("--cache-dir", default=".persado-benchmark/cache")
     p.add_argument("--no-cache", action="store_true")
 
@@ -108,12 +110,13 @@ def _build_scorers(args, ds: Dataset):
 def _concurrency(args) -> Optional[int]:
     """Calls in flight at once, as the run actually paced them.
 
-    Only scorers that go over the network are run in parallel, so a run with
-    none records nothing: there was no pacing to describe. When a rate limit
-    is what failed a run, this is the first thing to look at.
+    Only scorers that go over the network are paced, so a run with none
+    records nothing: there was no pacing to describe. A networked run records
+    its pacing even at one call at a time, which it used to leave out. When a
+    rate limit is what failed a run, this is the first thing to look at.
     """
-    used = [n for n in getattr(args, "workers_used", {}).values() if n > 1]
-    return max(used) if used else None
+    used = getattr(args, "workers_used", {})
+    return max(used.values()) if getattr(args, "network", False) and used else None
 
 
 def _meta(ds: Dataset, lock, failures, runs, args=None, **extra) -> dict:
@@ -192,9 +195,9 @@ def _score_and_lock(ds: Dataset, scorer_list, args, out: Path, extra: dict):
         # rate limit is exactly the one whose pacing needs explaining.
         args.rate_limited = sc.RATE_LIMIT.stats()
         if args.rate_limited["responses"]:
-            print(f"Rate limited {args.rate_limited['responses']:,} time(s); "
+            print(f"Rate limited {report.times(args.rate_limited['responses'])}; "
                   f"the run paused {args.rate_limited['paused_seconds']:g}s in all "
-                  f"at {args.concurrency} calls at a time.", file=sys.stderr)
+                  f"at {report.calls_at_a_time(args.concurrency)}.", file=sys.stderr)
     lock = harness.write_predictions(out, ds.experiments, preds, extra)
     return preds, failures, lock
 

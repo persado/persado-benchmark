@@ -258,8 +258,9 @@ def _send(url: str, body, headers: dict, timeout: float = 60,
                 time.sleep(_retry_after(e.headers, attempt, 30.0))
                 attempt += 1
                 continue
-            hint = (" — the key's rate limit outlasted the retries; run it again with a "
-                    "lower --concurrency" if e.code == 429 else "")
+            hint = (" — the key's rate limit outlasted the retries; run it again "
+                    "later, with a lower --concurrency if you raised it"
+                    if e.code == 429 else "")
             raise ScorerError(f"HTTP {e.code} from {url}: {detail}{hint}")
         except urllib.error.URLError as e:
             # urllib raises URLError while connecting or sending: the server never
