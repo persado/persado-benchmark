@@ -57,6 +57,7 @@ carries the package only (`MANIFEST.in`): tests run from the repository.
 | `harness.py` | the blind protocol: score, lock, reveal |
 | `metrics.py` | the workbook's three headline metrics, plus the detail ones |
 | `report.py` | rendering; the only place that decides what a reader is told |
+| `output.py` | the input file written back in its own format, with each scorer's score |
 
 ## Conventions
 

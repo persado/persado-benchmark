@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from . import __version__, demo as demo_mod, harness, report, scorers as sc
+from . import __version__, demo as demo_mod, harness, output, report, scorers as sc
 from .data import METRICS, SOURCES, DataError, Dataset, load
 
 
@@ -199,7 +199,29 @@ def _score_and_lock(ds: Dataset, scorer_list, args, out: Path, extra: dict):
                   f"the run paused {args.rate_limited['paused_seconds']:g}s in all "
                   f"at {report.calls_at_a_time(args.concurrency)}.", file=sys.stderr)
     lock = harness.write_predictions(out, ds.experiments, preds, extra)
+    from_file = {s.name for s in scorer_list
+                 if isinstance(getattr(s, "inner", s), (sc.ColumnScorer, sc.WorkbookScorer))}
+    _write_scored(ds, {n: p for n, p in preds.items() if n not in from_file}, out)
     return preds, failures, lock
+
+
+def _write_scored(ds: Dataset, preds, out: Path):
+    """The input file again, with each scorer's score beside each message.
+
+    Written after the lock, and a convenience only: a copy that cannot be
+    written is reported, and the locked predictions stand. Scores that came
+    from the file itself are not written back, so a run with only those
+    writes no copy.
+    """
+    if not preds:
+        return
+    try:
+        path, what = output.write_scored(ds, preds, out)
+    except Exception as e:  # a convenience copy must not sink a locked run
+        print(f"warning: could not write the scored copy of {ds.path.name}: {e}",
+              file=sys.stderr)
+        return
+    print(f"Scored copy: {path} ({what})", file=sys.stderr)
 
 
 def _evaluate(ds_ids, outcomes, preds, args):

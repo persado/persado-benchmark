@@ -68,15 +68,22 @@ ALL 50 TESTS, NOTHING FILTERED
 ```
 
 Each run writes `report.md`, `results.json`, `predictions.jsonl` and `lock.json`
-to `runs/<timestamp>/`.
+to `runs/<timestamp>/`, and a copy of your file with the scores added (see
+[The scored file](#the-scored-file)).
 
 ## Your data
 
 Anything that gives you the message text and a result per message works:
 an ESP, a CRM, an ad platform, an experimentation tool, a spreadsheet someone
-kept. It reads plain tables (`.csv`, `.tsv`, `.json`, `.jsonl`) and a filled-in
-Persado model-evaluation workbook (`.xlsx`, which needs
-`pip install 'persado-benchmark[excel]'`).
+kept. It reads:
+
+- **delimited text**: `.csv` and `.tsv`; commas, semicolons, tabs and pipes
+  are told apart on their own;
+- **JSON**: `.json`, a list of records or one under `data`, `results`,
+  `records`, `rows` or `items`; and `.jsonl` / `.ndjson`, one record a line;
+- **spreadsheets**: `.xlsx` and `.xlsm`, either the Persado model-evaluation
+  workbook or any sheet whose first row is the header (`--sheet` picks one).
+  These need `pip install 'persado-benchmark[excel]'`.
 
 ### Supported data formats
 
@@ -278,6 +285,38 @@ persado-benchmark evaluate runs/blind ab_tests.csv
 
 The request body is built in one function, `PersadoScorer.build_request`, and
 contains the message texts plus channel and industry. Nothing else.
+
+### The scored file
+
+`run` and `predict` also write your file back into the run folder as
+`scored.<the same extension>`, with each scorer's score next to each message,
+so you can sort and filter the predictions in the tool you exported from.
+Every original cell is kept as it was, in the same order; the scores are added:
+
+| Your file | What is added |
+|---|---|
+| CSV, TSV, JSON, JSONL, a spreadsheet table | a `persado_score` column after the last one, and one for each baseline you ran (`--baseline LLM=…` adds `llm_score`) |
+| a wide file, one test per row | one column per message: `persado_score_a`, `persado_score_b`, … |
+| the model-evaluation workbook | Persado's runs in its Run 1–Run 5 columns, where the workbook's own formulas read them; baselines on a sheet of their own, *Other scorers* |
+
+- A score is the average of a message's runs. Persado's are whole numbers, and
+  every run gives the same one.
+- A message that was not scored has an empty cell (`null` in JSON), never a
+  zero: a campaign with a single message, a test that was set aside, or one
+  the scorer failed on. The same message sent to several segments gets its
+  score on every row.
+- Scores that came from the file itself (`column:` or `workbook`) are already
+  in it, so they are not written again.
+- Scoring a scored file again replaces its score columns rather than adding a
+  second set.
+- A spreadsheet's cells, formulas, styles and conditional formatting are kept,
+  and formulas recalculate when the file is opened. Charts and pictures cannot
+  be carried over; if the file has any, the run says so, and your original
+  still has them.
+
+The scored file is a convenience copy, written after the predictions are
+locked. `predictions.jsonl` and `lock.json` remain the record of what was
+predicted, and they are what `evaluate` checks.
 
 ## Metrics
 

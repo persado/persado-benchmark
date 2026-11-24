@@ -4,6 +4,17 @@ Each version's changes, newest first. Versions follow
 [semantic versioning](https://semver.org): while the version is 0.x, the
 middle number goes up for any change in what a run does or reports.
 
+## 0.3.0
+
+- `run` and `predict` write the input file back as `scored.<ext>`, in its own
+  format, with a `persado_score` column and one per baseline. A wide file gets
+  one per message; the model-evaluation workbook gets Persado's runs in its
+  Run 1–Run 5 columns. A run used to leave the scores only in
+  `predictions.jsonl`, keyed by message id.
+- The README lists every input format the reader accepts: `.ndjson`, `.xlsm`,
+  an ordinary spreadsheet table and JSON wrapped under `data` were read but
+  not documented.
+
 ## 0.2.0
 
 - A call to Persado that times out, or loses its connection, after the

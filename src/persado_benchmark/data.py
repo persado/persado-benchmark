@@ -74,6 +74,14 @@ class Dataset:
     groups_seen: int
     set_aside: Counter = field(default_factory=Counter)
     rows: Dict[Tuple[str, str], dict] = field(default_factory=dict)  # raw row per variant
+    # Where each scored message sits in the file, so a scored copy can be written
+    # back: (row location, wide-layout suffix or None) -> (experiment id, variant id).
+    # A row location is the record's index, or its sheet row in a spreadsheet.
+    placement: Dict[Tuple[object, Optional[str]], Tuple[str, str]] = field(default_factory=dict)
+    locations: List[object] = field(default_factory=list)  # every row read, in order
+    wide: Optional[Dict[str, Dict[str, str]]] = None       # suffix -> {kind: header}
+    path: Optional[Path] = None
+    sheet: Optional[str] = None
 
     @property
     def accounts(self) -> List[str]:
@@ -271,6 +279,21 @@ def resolve_mapping(headers: List[str], source: str, metric: str,
 
 # --------------------------------------------------------------------------- reading
 
+def xlsx_sheet(wb, sheet: Optional[str], p: Path) -> str:
+    """The sheet a workbook is read from: the one asked for, else the
+    model-evaluation workbook's results sheet, else the first."""
+    if sheet and sheet not in wb.sheetnames:
+        raise DataError(f"No sheet '{sheet}' in {p.name}. Sheets: {', '.join(wb.sheetnames)}")
+    if sheet:
+        return sheet
+    return "Score vs Response" if "Score vs Response" in wb.sheetnames else wb.sheetnames[0]
+
+
+def is_workbook(ws) -> bool:
+    """Persado's model-evaluation layout: headers on row 13, runs in P..T."""
+    return str(ws["A13"].value or "").strip() == "Campaign" and ws["P13"].value == "Run 1"
+
+
 def _read_xlsx(p: Path, sheet: Optional[str]) -> List[dict]:
     """Read Persado's model-evaluation workbook, or any sheet with a header row."""
     try:
@@ -279,16 +302,12 @@ def _read_xlsx(p: Path, sheet: Optional[str]) -> List[dict]:
         raise DataError("Reading .xlsx needs openpyxl: pip install 'persado-benchmark[excel]' "
                         "(or save the sheet as CSV).")
     wb = openpyxl.load_workbook(p, data_only=True)
-    if sheet and sheet not in wb.sheetnames:
-        raise DataError(f"No sheet '{sheet}' in {p.name}. Sheets: {', '.join(wb.sheetnames)}")
-    if not sheet and "Score vs Response" not in wb.sheetnames:
-        sheet = wb.sheetnames[0]
-    ws = wb[sheet or "Score vs Response"]
-    is_eval = str(ws["A13"].value or "").strip() == "Campaign" and ws["P13"].value == "Run 1"
-    if not is_eval:  # an ordinary table: first row is the header
+    ws = wb[xlsx_sheet(wb, sheet, p)]
+    if not is_workbook(ws):  # an ordinary table: first row is the header
         it = ws.iter_rows(values_only=True)
         header = [str(h) if h is not None else f"col{i}" for i, h in enumerate(next(it, []))]
-        return [dict(zip(header, r)) for r in it if any(c is not None for c in r)]
+        return [dict(zip(header, r), __at=n) for n, r in enumerate(it, 2)
+                if any(c is not None for c in r)]
     # Columns A/B are formulas pointing at "Enter messages" unless typed in directly.
     src = ws
     if ws.title == "Score vs Response" and "Enter messages" in wb.sheetnames:
@@ -301,7 +320,8 @@ def _read_xlsx(p: Path, sheet: Optional[str]) -> List[dict]:
         if campaign is None or message is None:
             continue
         row = {"Campaign": campaign, "Marketing message": message,
-               "Unique clicks": ws.cell(r, 4).value, "Delivered": ws.cell(r, 5).value}
+               "Unique clicks": ws.cell(r, 4).value, "Delivered": ws.cell(r, 5).value,
+               "__at": r}
         for i in range(5):
             row[f"Run {i + 1}"] = ws.cell(r, 16 + i).value
         if channel:
@@ -321,22 +341,32 @@ def read_rows(path, sheet: Optional[str] = None) -> List[dict]:
         return _read_xlsx(p, sheet)
     raw = p.read_text(encoding="utf-8-sig")
     if suffix in (".jsonl", ".ndjson"):
-        return [json.loads(line) for line in raw.splitlines() if line.strip()]
-    if suffix == ".json":
-        data = json.loads(raw)
-        if isinstance(data, dict):
-            for key in ("data", "results", "records", "rows", "items"):
-                if isinstance(data.get(key), list):
-                    data = data[key]
-                    break
-        if not isinstance(data, list):
-            raise DataError("JSON input must be a list of records (or {data: [...]}).")
-        return data
+        records = [json.loads(line) for line in raw.splitlines() if line.strip()]
+    elif suffix == ".json":
+        records = json_records(json.loads(raw))[1]
+    else:
+        records = [dict(r) for r in csv.DictReader(raw.splitlines(),
+                                                   dialect=csv_dialect(raw, suffix))]
+    # Each record remembers its place, so a scored copy can be written back to it.
+    return [dict(r, __at=i) if isinstance(r, dict) else r for i, r in enumerate(records)]
+
+
+def csv_dialect(raw: str, suffix: str):
     try:
-        dialect = csv.Sniffer().sniff(raw[:8192], delimiters=",;\t|")
+        return csv.Sniffer().sniff(raw[:8192], delimiters=",;\t|")
     except csv.Error:
-        dialect = csv.excel_tab if suffix == ".tsv" else csv.excel
-    return [dict(r) for r in csv.DictReader(raw.splitlines(), dialect=dialect)]
+        return csv.excel_tab if suffix == ".tsv" else csv.excel
+
+
+def json_records(data) -> Tuple[Optional[str], list]:
+    """The list of records in a .json file, and the key it sits under, if any."""
+    if isinstance(data, dict):
+        for key in ("data", "results", "records", "rows", "items"):
+            if isinstance(data.get(key), list):
+                return key, data[key]
+    if not isinstance(data, list):
+        raise DataError("JSON input must be a list of records (or {data: [...]}).")
+    return None, data
 
 
 _MISSING = {"", "-", "n/a", "na", "null", "none", "nan"}
@@ -417,7 +447,7 @@ def load(path, source: str = "generic", metric: str = "click",
     if not rows:
         raise DataError(f"No messages found in {path}. Add one row per message with its "
                         f"campaign name.")
-    headers = list(rows[0].keys())
+    headers = [h for h in rows[0] if not str(h).startswith("__")]
     overrides = dict(overrides or {})
     layout = "long"
     wide = None if "text" in overrides else _wide_layout(headers)
@@ -473,8 +503,9 @@ def load(path, source: str = "generic", metric: str = "click",
             continue
         g = groups.setdefault(eid, OrderedDict())
         agg = g.setdefault(fields, {"fields": fields, "row": row, "s": 0.0, "t": 0.0,
-                                    "counts": True, "rates": [], "n": 0})
+                                    "counts": True, "rates": [], "n": 0, "at": []})
         agg["n"] += 1
+        agg["at"].append((row.get("__at"), row.get("__variant")))
         s = _num(row.get(mapping.get("successes")))[0] if "successes" in mapping else None
         t = None
         for f in ("delivered", "sent"):
@@ -490,13 +521,13 @@ def load(path, source: str = "generic", metric: str = "click",
                 if v is not None:
                     agg["rates"].append(v / 100 if pct else v * rate_scale)
 
-    experiments, outcomes, raw = [], {}, {}
+    experiments, outcomes, raw, placement = [], {}, {}, {}
     for eid, g in groups.items():
         if len(g) < 2:
             set_aside["not an A/B test (one distinct creative)"] += 1
             continue
         variants, outs, ok, impossible = [], {}, True, True
-        seen_ids = set()
+        seen_ids, placed = set(), {}
         for agg in g.values():
             vid = _clean(agg["row"].get(mapping["variant"])) if "variant" in mapping else ""
             if not vid or vid in seen_ids or agg["n"] > 1:
@@ -504,6 +535,7 @@ def load(path, source: str = "generic", metric: str = "click",
             seen_ids.add(vid)
             variants.append(Variant(vid, agg["fields"]))
             raw[(eid, vid)] = agg["row"]
+            placed.update({at: (eid, vid) for at in agg["at"]})
             if agg["counts"] and agg["s"] > agg["t"]:
                 # More responses than deliveries: the two columns are the wrong way
                 # round, or one of them means something else. The workbook leaves
@@ -534,8 +566,11 @@ def load(path, source: str = "generic", metric: str = "click",
             _clean(first.get(mapping.get("channel"))) or default_channel,
             _clean(first.get(mapping.get("industry"))) or default_industry,
             _clean(first.get(mapping.get("account"))) or default_account))
+        placement.update(placed)
         if limit and len(experiments) >= limit:
             break
 
     return Dataset(experiments, outcomes, mapping, source, metric, layout, rows_read,
-                   len(groups), set_aside, raw)
+                   len(groups), set_aside, raw, placement,
+                   list(OrderedDict.fromkeys(r.get("__at") for r in rows)),
+                   wide, Path(path), sheet)
