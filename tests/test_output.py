@@ -38,6 +38,13 @@ def standin():
     return f"py:{path}:Persado"
 
 
+def scored(run_dir):
+    """The scored copy a run wrote: <input name>_scored.<ext>."""
+    found = list(Path(run_dir).glob("*_scored.*"))
+    assert len(found) == 1, found
+    return found[0]
+
+
 def write(path, text):
     Path(path).write_text(text, encoding="utf-8")
     return str(path)
@@ -67,6 +74,11 @@ LONG = (
 
 
 class Names(unittest.TestCase):
+    def test_the_copy_is_named_after_the_input(self):
+        self.assertEqual(output.scored_name(Path("ab_tests.csv")), "ab_tests_scored.csv")
+        self.assertEqual(output.scored_name(Path("Retailer A.xlsx")), "Retailer A_scored.xlsx")
+        self.assertEqual(output.scored_name(Path("x_scored.json")), "x_scored.json")
+
     def test_column_names(self):
         self.assertEqual(output.column_name("Persado"), "persado_score")
         self.assertEqual(output.column_name("LLM"), "llm_score")
@@ -87,7 +99,7 @@ class PlainFiles(unittest.TestCase):
         src = write(tmpdir() / "t.csv", LONG)
         out, err = self.run_cli(src, "--baseline", "length")
         self.assertIn("Scored copy:", err)
-        rows = read_csv(out / "scored.csv")
+        rows = read_csv(scored(out))
         original = read_csv(src)
         self.assertEqual(rows[0], original[0] + ["persado_score", "shortest_wins_score"])
         for got, was in zip(rows[1:], original[1:]):
@@ -102,20 +114,20 @@ class PlainFiles(unittest.TestCase):
     def test_predict_writes_it_too(self):
         src = write(tmpdir() / "t.csv", "campaign,message\nA,one\nA,three\n")
         out, _ = self.run_cli(src, mode="predict")
-        self.assertEqual(read_csv(out / "scored.csv")[1:], [["A", "one", "3"],
+        self.assertEqual(read_csv(scored(out))[1:], [["A", "one", "3"],
                                                             ["A", "three", "5"]])
 
     def test_the_delimiter_is_kept(self):
         src = write(tmpdir() / "t.tsv", LONG.replace(",", "\t"))
         out, _ = self.run_cli(src)
-        rows = read_csv(out / "scored.tsv", delimiter="\t")
+        rows = read_csv(scored(out), delimiter="\t")
         self.assertEqual(rows[0][-1], "persado_score")
         self.assertEqual(len(rows), 7)
 
     def test_wide_gets_one_column_per_message(self):
         src = ROOT / "examples" / "wide_counts.csv"
         out, _ = self.run_cli(src)
-        rows = read_csv(out / "scored.csv")
+        rows = read_csv(scored(out))
         self.assertEqual(rows[0][-3:], ["persado_score_a", "persado_score_b",
                                         "persado_score_c"])
         first = dict(zip(rows[0], rows[1]))
@@ -128,7 +140,7 @@ class PlainFiles(unittest.TestCase):
                    {"campaign": "B", "message": "alone", "clicks": 5, "delivered": 900}]
         src = write(tmpdir() / "t.json", json.dumps({"data": records}))
         out, _ = self.run_cli(src)
-        data = json.loads((out / "scored.json").read_text())["data"]
+        data = json.loads(scored(out).read_text())["data"]
         self.assertEqual([r["persado_score"] for r in data], [3, 5, None])
         self.assertEqual(list(data[0]), ["campaign", "message", "clicks", "delivered",
                                          "persado_score"])
@@ -138,15 +150,15 @@ class PlainFiles(unittest.TestCase):
                  '{"campaign": "A", "message": "three", "clicks": 30, "delivered": 900}']
         src = write(tmpdir() / "t.jsonl", "\n".join(lines) + "\n")
         out, _ = self.run_cli(src)
-        got = (out / "scored.jsonl").read_text().splitlines()
+        got = scored(out).read_text().splitlines()
         self.assertEqual(got[1], "")
         self.assertEqual([json.loads(got[i])["persado_score"] for i in (0, 2)], [3, 5])
 
     def test_scoring_a_scored_file_replaces_the_column(self):
         src = write(tmpdir() / "t.csv", LONG)
         first, _ = self.run_cli(src)
-        again, _ = self.run_cli(first / "scored.csv")
-        header = read_csv(again / "scored.csv")[0]
+        again, _ = self.run_cli(scored(first))
+        header = read_csv(scored(again))[0]
         self.assertEqual(header.count("persado_score"), 1)
 
     def test_scores_read_from_the_file_are_not_written_back(self):
@@ -156,7 +168,7 @@ class PlainFiles(unittest.TestCase):
                         "--scorer", "column:internal_score", "--bootstrap", "0",
                         "--out", str(out))
         self.assertEqual(code, 0)
-        self.assertFalse((out / "scored.csv").exists())
+        self.assertEqual(list(out.glob("*_scored.*")), [])
         self.assertNotIn("Scored copy", err)
 
     def test_a_copy_that_cannot_be_written_does_not_sink_the_run(self):
@@ -191,7 +203,7 @@ class Spreadsheets(unittest.TestCase):
         code, err = cli("predict", str(src), "--scorer", standin(), "--account", "Acme",
                         "--out", str(out))
         self.assertEqual(code, 0, err)
-        ws = self.openpyxl.load_workbook(out / "scored.xlsx").active
+        ws = self.openpyxl.load_workbook(scored(out)).active
         self.assertEqual([ws.cell(r, 3).value for r in (2, 3, 4)], [3, 5, None])
         self.assertIsNone(ws["D1"].value)                  # replaced, not added again
 
@@ -208,7 +220,7 @@ class Spreadsheets(unittest.TestCase):
         code, err = cli("run", str(src), "--scorer", standin(), "--account", "Acme",
                         "--bootstrap", "0", "--out", str(out))
         self.assertEqual(code, 0, err)
-        ws = self.openpyxl.load_workbook(out / "scored.xlsx").active
+        ws = self.openpyxl.load_workbook(scored(out)).active
         self.assertEqual(ws["F1"].value, "persado_score")
         self.assertEqual((ws["F2"].value, ws["F3"].value, ws["F4"].value), (3, None, 5))
         self.assertEqual(ws["E2"].value, "=C2/D2")
@@ -243,7 +255,7 @@ class Spreadsheets(unittest.TestCase):
                         "--baseline", "length", "--out", str(out))
         self.assertEqual(code, 0, err)
         self.assertIn("Persado in Run 1..Run 5", err)
-        wb = self.openpyxl.load_workbook(out / "scored.xlsx")
+        wb = self.openpyxl.load_workbook(scored(out))
         sr = wb["Score vs Response"]
         self.assertEqual([sr.cell(14, c).value for c in range(16, 21)], [3] * 5)
         self.assertEqual([sr.cell(15, c).value for c in range(16, 21)], [5] * 5)
@@ -273,7 +285,7 @@ class Spreadsheets(unittest.TestCase):
                         "Example Bank", "--bootstrap", "0", "--out", str(out))
         self.assertEqual(code, 0, err)
         again = tmpdir() / "again"
-        code, err = cli("run", str(out / "scored.xlsx"), "--scorer", "workbook",
+        code, err = cli("run", str(scored(out)), "--scorer", "workbook",
                         "--account", "Example Bank", "--bootstrap", "0", "--out", str(again))
         self.assertEqual(code, 0, err)
         s = json.loads((again / "results.json").read_text())["result"]["scorers"]["Persado"]

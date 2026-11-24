@@ -4,6 +4,14 @@ Each version's changes, newest first. Versions follow
 [semantic versioning](https://semver.org): while the version is 0.x, the
 middle number goes up for any change in what a run does or reports.
 
+## 0.4.0
+
+- The scored file is named after the input file, with `_scored` before the
+  extension: `ab_tests.csv` becomes `ab_tests_scored.csv`. It was
+  `scored.csv` whatever the input was called, so copies from different files
+  could not be told apart once out of their run folders. A scored file scored
+  again keeps its name.
+
 ## 0.3.0
 
 - `run` and `predict` write the input file back as `scored.<ext>`, in its own

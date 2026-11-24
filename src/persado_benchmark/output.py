@@ -62,15 +62,23 @@ def _scores(ds: Dataset, preds: dict) -> Dict[str, Dict[Tuple[str, str], object]
             for s, m in _runs_by_message(ds, preds).items()}
 
 
+def scored_name(src: Path) -> str:
+    """ab_tests.csv -> ab_tests_scored.csv. A scored file scored again keeps
+    its name rather than growing a second suffix."""
+    stem = src.stem if src.stem.endswith("_scored") else f"{src.stem}_scored"
+    return stem + src.suffix
+
+
 def write_scored(ds: Dataset, preds: dict, out_dir) -> Tuple[Path, str]:
-    """Write ``scored.<ext>`` into ``out_dir``; return its path and what it holds.
+    """Write ``<input name>_scored.<ext>`` into ``out_dir``; return its path and
+    what it holds.
 
     ``preds`` holds only scorers whose scores are new: a scorer that read its
     scores from this file (``column:``, ``workbook``) has nothing to add.
     """
     src = ds.path
     suffix = src.suffix.lower()
-    dest = Path(out_dir) / f"scored{suffix}"
+    dest = Path(out_dir) / scored_name(src)
     what = ", ".join(column_name(s) for s in preds)
     if suffix in (".xlsx", ".xlsm"):
         lost = _not_carried_over(src)

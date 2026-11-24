@@ -288,8 +288,9 @@ contains the message texts plus channel and industry. Nothing else.
 
 ### The scored file
 
-`run` and `predict` also write your file back into the run folder as
-`scored.<the same extension>`, with each scorer's score next to each message,
+`run` and `predict` also write your file back into the run folder, named
+after it with `_scored` added (`ab_tests.csv` → `ab_tests_scored.csv`), with
+each scorer's score next to each message,
 so you can sort and filter the predictions in the tool you exported from.
 Every original cell is kept as it was, in the same order; the scores are added:
 
