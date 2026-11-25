@@ -270,7 +270,10 @@ comparison can be run on it without API access.
    `BlindExperiment` objects, which have no result fields at all.
 2. **Score.** Every scorer ranks the messages within each test.
 3. **Lock.** Predictions are written to `predictions.jsonl` and their SHA-256
-   goes into `lock.json`.
+   goes into `lock.json`. So do the brand, channel and industry each request
+   to Persado carried (`scored_as`), as sent, with how many tests carried
+   each: industry changes Persado's score, so a score is only reproducible
+   with them. The report shows them on its "Sent as" line.
 4. **Reveal.** Results are read only after the lock exists. `evaluate` refuses
    to run if the predictions were edited afterwards.
 5. **Measure.** Metrics and confidence intervals are computed.

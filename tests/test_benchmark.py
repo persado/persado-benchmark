@@ -225,6 +225,12 @@ class Protocol(unittest.TestCase):
         self.assertFalse(any("rate" in f or "outcome" in f
                              for f in BlindExperiment.__dataclass_fields__))
 
+    def test_a_scorer_that_sends_no_context_records_none(self):
+        out = os.path.join(tempfile.mkdtemp(), "run")
+        self.assertEqual(main(["predict", str(ROOT / "examples/long_counts.csv"),
+                               "--scorer", "length", "--out", out]), 0)
+        self.assertNotIn("scored_as", json.loads(Path(out, "lock.json").read_text()))
+
     def test_reveal_requires_lock(self):
         sealed = harness.SealedOutcomes({})
         with self.assertRaises(harness.ProtocolError):
@@ -703,6 +709,51 @@ class PersadoClient(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(sorted(b["account"]["name"] for _, b, _ in FakePersado.requests),
                          ["Acme Bank", "Flag Brand"])
+
+    def test_the_lock_records_the_brand_channel_and_industry_sent(self):
+        """A run used to keep none of them: a scored workbook could not say
+        which brand or industry its scores were asked for."""
+        code, out = self.run_cli(self.brand_file(["Acme Bank", "Acme Bank", "Other Bank"]),
+                                 "--channel", "email", "--industry", "retail ecommerce")
+        self.assertEqual(code, 0)
+        sent = json.loads((out / "lock.json").read_text())["scored_as"]["Persado"]
+        self.assertEqual(sent, [
+            {"brand": "Acme Bank", "channel": "EMAIL_SUBJECT",
+             "industry": "RETAIL_ECOMMERCE", "tests": 2},
+            {"brand": "Other Bank", "channel": "EMAIL_SUBJECT",
+             "industry": "RETAIL_ECOMMERCE", "tests": 1}])
+        # What the lock says is what the requests carried.
+        self.assertEqual(
+            sorted({(b["account"]["name"], b["channel"], b["account"]["industry"])
+                    for _, b, _ in FakePersado.requests}),
+            sorted({(c["brand"], c["channel"], c["industry"]) for c in sent}))
+        self.assertIn("Sent as: EMAIL_SUBJECT · RETAIL_ECOMMERCE",
+                      (out / "report.md").read_text())
+
+    def test_a_run_without_an_industry_says_none_was_sent(self):
+        code, out = self.run_cli(self.brand_file(["Acme Bank"]))
+        self.assertEqual(code, 0)
+        sent = json.loads((out / "lock.json").read_text())["scored_as"]["Persado"]
+        self.assertIsNone(sent[0]["industry"])
+        self.assertIn("no industry sent", (out / "report.md").read_text())
+
+    def test_predict_records_what_was_sent_too(self):
+        """predict writes no results.json, so the lock is the only record."""
+        env = {k: os.environ.get(k) for k in ("PERSADO_API_KEY", "PERSADO_API_URL")}
+        os.environ["PERSADO_API_KEY"], os.environ["PERSADO_API_URL"] = "k", self.url
+        out = os.path.join(tempfile.mkdtemp(), "run")
+        try:
+            code = main(["predict", self.brand_file(["", ""]), "--scorer", "persado",
+                         "--account", "Flag Brand", "--industry", "healthcare",
+                         "--no-cache", "--runs", "1", "--out", out])
+        finally:
+            for k, v in env.items():
+                os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+        self.assertEqual(code, 0)
+        lock = json.loads(Path(out, "lock.json").read_text())
+        self.assertEqual(lock["scored_as"]["Persado"][0]["brand"], "Flag Brand")
+        self.assertEqual(lock["scored_as"]["Persado"][0]["industry"], "HEALTHCARE")
+        self.assertEqual(lock["scored_as"]["Persado"][0]["tests"], 2)
 
     def test_overlapping_pauses_are_counted_as_the_time_they_cost(self):
         """Workers hitting the limit together share one window; the run lost

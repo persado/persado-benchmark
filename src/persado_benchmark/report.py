@@ -22,6 +22,21 @@ def _ci(cell: dict, fmt) -> str:
     return f"{fmt(cell['value'])} [{fmt(lo).rstrip('%')}, {fmt(hi).rstrip('%')}]"
 
 
+def sent_as(combos: list) -> str:
+    """The channel and industry the scores were asked for. Industry changes
+    Persado's score, so a run sent without one says so rather than leaving a
+    blank a reader would take for "any"."""
+    pairs = []
+    for c in combos:
+        pair = f"{c['channel']} · {c.get('industry') or 'no industry sent'}"
+        if pair not in pairs:
+            pairs.append(pair)
+    if len(pairs) == 1:
+        return pairs[0]
+    return f"{len(pairs)} channel/industry pairs: " + "; ".join(pairs[:3]) + (
+        " …" if len(pairs) > 3 else "") + " (lock.json lists each)"
+
+
 def calls_at_a_time(n: int) -> str:
     return f"{n} call{'' if n == 1 else 's'} at a time"
 
@@ -79,6 +94,9 @@ def render(result: dict, meta: dict, markdown: bool = False) -> str:
         info.append("Brand scored as:     " + (brands[0] if len(brands) == 1 else
                     f"{len(brands)} brands: " + ", ".join(brands[:4])
                     + (" …" if len(brands) > 4 else "")))
+    for name, combos in ((meta.get("lock") or {}).get("scored_as") or {}).items():
+        info.append(f"{'Sent as' if len(meta['lock']['scored_as']) == 1 else name + ' sent as'}:"
+                    .ljust(21) + sent_as(combos))
     if meta.get("lock"):
         info.append(f"Predictions locked:  {meta['lock']['locked_at']}  sha256 "
                     f"{meta['lock']['predictions_sha256'][:12]}… (before results were read)")

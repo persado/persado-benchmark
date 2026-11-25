@@ -66,6 +66,10 @@ class Scorer:
     def identity(self) -> str:
         return self.name
 
+    def scored_as(self, experiments) -> Optional[list]:
+        """The context this scorer sends with the copy, if any, for the lock."""
+        return None
+
 
 def _check(scores, exp: BlindExperiment, who: str) -> List[float]:
     if isinstance(scores, dict):
@@ -359,6 +363,10 @@ class PersadoScorer(Scorer):
     def build_request(self, exp: BlindExperiment, variants=None) -> dict:
         channel = self._channel(exp)
         variants = exp.variants if variants is None else variants
+        return {"channel": channel, "account": self._account(exp),
+                "variants": [self._touchpoints(v, channel) for v in variants]}
+
+    def _account(self, exp: BlindExperiment) -> dict:
         name = exp.account or self.account
         if not name:
             raise ScorerError(
@@ -373,8 +381,32 @@ class PersadoScorer(Scorer):
             account["country"] = self.country.strip().upper()
         if self.language:
             account["language"] = self.language.strip().lower()
-        return {"channel": channel, "account": account,
-                "variants": [self._touchpoints(v, channel) for v in variants]}
+        return account
+
+    def scored_as(self, experiments) -> list:
+        """Each brand, channel and industry the requests carried, with how many
+        tests carried it, exactly as sent: after --channel, --industry and
+        --account filled blanks and names were turned into the API's values.
+
+        Industry changes Persado's score, and a brand Persado works with may
+        too, so a score means little without them. A test whose request could
+        not be built is left out: it was never sent.
+        """
+        combos: Dict[tuple, int] = {}
+        for exp in experiments:
+            try:
+                account = self._account(exp)
+                key = (account["name"], self._channel(exp), account.get("industry"),
+                       account.get("country"), account.get("language"))
+            except ScorerError:
+                continue
+            combos[key] = combos.get(key, 0) + 1
+        out = []
+        for (brand, channel, industry, country, language), n in combos.items():
+            row = {"brand": brand, "channel": channel, "industry": industry}
+            row.update({k: v for k, v in (("country", country), ("language", language)) if v})
+            out.append({**row, "tests": n})
+        return out
 
     # -- response ---------------------------------------------------------
     def parse_response(self, resp: dict, variants) -> List[float]:
@@ -622,6 +654,9 @@ class Cached(Scorer):
 
     def identity(self):
         return self.inner.identity()
+
+    def scored_as(self, experiments):
+        return self.inner.scored_as(experiments)
 
     def score(self, exp, run=0):
         key = hashlib.sha256(json.dumps(

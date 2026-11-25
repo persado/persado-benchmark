@@ -4,6 +4,15 @@ Each version's changes, newest first. Versions follow
 [semantic versioning](https://semver.org): while the version is 0.x, the
 middle number goes up for any change in what a run does or reports.
 
+## 0.5.0
+
+- A run records the brand, channel and industry its Persado requests carried,
+  as sent and with how many tests carried each, in `lock.json` under
+  `scored_as`; the report shows the channel and industry on a "Sent as" line.
+  A run used to keep none of them except the brand, and that only in
+  `results.json`, which `predict` does not write: a scored file could not say
+  what its scores were asked for, though industry changes them.
+
 ## 0.4.0
 
 - The scored file is named after the input file, with `_scored` before the

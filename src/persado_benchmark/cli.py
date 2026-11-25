@@ -198,6 +198,10 @@ def _score_and_lock(ds: Dataset, scorer_list, args, out: Path, extra: dict):
             print(f"Rate limited {report.times(args.rate_limited['responses'])}; "
                   f"the run paused {args.rate_limited['paused_seconds']:g}s in all "
                   f"at {report.calls_at_a_time(args.concurrency)}.", file=sys.stderr)
+    scored_as = {s.name: s.scored_as(ds.experiments) for s in scorer_list}
+    scored_as = {n: c for n, c in scored_as.items() if c}
+    if scored_as:
+        extra = {**extra, "scored_as": scored_as}
     lock = harness.write_predictions(out, ds.experiments, preds, extra)
     from_file = {s.name for s in scorer_list
                  if isinstance(getattr(s, "inner", s), (sc.ColumnScorer, sc.WorkbookScorer))}
