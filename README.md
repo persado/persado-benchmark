@@ -429,10 +429,13 @@ Acme Bank,Spring sale reminder,Your spring picks are 20% off until Sunday,412,18
 
 The column wins where both are given, and is read as `account`, `brand`,
 `client`, `advertiser` or `company`; `--account` also fills any blank cells in
-that column. If any test is left without a brand, the run stops before
-spending a single API call and names those tests. The brand appears in the
-report header and in
-`results.json`, so a saved run always says which brand it was scored for.
+that column. In the model-evaluation workbook the brand is the Account cell
+(`B1`), read like the Channel and Industry cells below it; there, a
+`--account` that names another brand stops the run, since a cell left over
+from the workbook it was copied from is as likely to be the mistake as the
+flag. If any test is left without a brand, the run stops before spending a
+single API call and names those tests. The brand appears in the report header
+and in `lock.json`, so a saved run always says which brand it was scored for.
 
 Responses are cached in `.persado-benchmark/cache`, so an interrupted run
 resumes without paying twice.

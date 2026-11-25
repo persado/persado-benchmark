@@ -301,7 +301,7 @@ class Workbook(unittest.TestCase):
     def test_worked_example_csv(self):
         self.check(ROOT / "examples/worked_example.csv")
 
-    def test_worked_example_xlsx_layout(self):
+    def workbook(self, account=None):
         try:
             import openpyxl
         except ImportError:
@@ -310,6 +310,7 @@ class Workbook(unittest.TestCase):
         wb = openpyxl.Workbook()
         em = wb.active
         em.title = "Enter messages"
+        em["A1"], em["B1"] = "Account", account
         em["A2"], em["B2"], em["A3"], em["B3"] = "Channel", "Email Subject Line", "Industry", "FS"
         sr = wb.create_sheet("Score vs Response")
         sr["A13"], sr["P13"] = "Campaign", "Run 1"
@@ -321,8 +322,34 @@ class Workbook(unittest.TestCase):
                 sr.cell(i, 16 + k, float(r[4 + k]))
         path = os.path.join(tempfile.mkdtemp(), "wb.xlsx")
         wb.save(path)
+        return path
+
+    def test_worked_example_xlsx_layout(self):
+        path = self.workbook()
         self.check(path)
         self.assertEqual(load(path).experiments[0].channel, "Email Subject Line")
+
+    def test_the_account_cell_is_the_brand(self):
+        """B1 used to be ignored, so every workbook run needed --account."""
+        ds = load(self.workbook("Acme Bank"))
+        self.assertEqual(ds.accounts, ["Acme Bank"])
+
+    def test_an_account_flag_that_agrees_with_the_cell_is_accepted(self):
+        ds = load(self.workbook("Acme Bank"), default_account=" acme bank ")
+        self.assertEqual(ds.accounts, ["Acme Bank"])
+
+    def test_an_account_flag_that_disagrees_with_the_cell_is_refused(self):
+        """The cell would win silently: a workbook copied from another
+        client's kept its B1, and --account could not override it."""
+        with self.assertRaises(DataError) as cm:
+            load(self.workbook("Other Brand"), default_account="Acme Bank")
+        self.assertIn("'Other Brand'", str(cm.exception))
+        self.assertIn("'Acme Bank'", str(cm.exception))
+        self.assertIn("Enter messages!B1", str(cm.exception))
+
+    def test_the_flag_fills_an_empty_account_cell(self):
+        ds = load(self.workbook(), default_account="Flag Brand")
+        self.assertEqual(ds.accounts, ["Flag Brand"])
 
 
 class LLMPrompt(unittest.TestCase):

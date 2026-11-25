@@ -4,6 +4,17 @@ Each version's changes, newest first. Versions follow
 [semantic versioning](https://semver.org): while the version is 0.x, the
 middle number goes up for any change in what a run does or reports.
 
+## 0.6.0
+
+- The model-evaluation workbook's Account cell (`B1`) is read as the brand,
+  like the Channel and Industry cells below it. It used to be ignored, so a
+  Persado run on a workbook needed `--account` even when the workbook named
+  its brand.
+- A `--account` that names a different brand from that cell stops the run
+  before any call, naming both. The cell would otherwise win silently, as a
+  file's brand does over the flag, and a cell left over from a copied
+  workbook would decide the brand.
+
 ## 0.5.0
 
 - A run records the brand, channel and industry its Persado requests carried,

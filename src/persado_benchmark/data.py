@@ -313,7 +313,7 @@ def _read_xlsx(p: Path, sheet: Optional[str]) -> List[dict]:
     if ws.title == "Score vs Response" and "Enter messages" in wb.sheetnames:
         src = wb["Enter messages"]
     head = src if src is not ws else ws
-    channel, industry = head["B2"].value, head["B3"].value
+    account, channel, industry = head["B1"].value, head["B2"].value, head["B3"].value
     rows = []
     for r in range(14, ws.max_row + 1):
         campaign, message = src.cell(r, 1).value, src.cell(r, 2).value
@@ -324,6 +324,9 @@ def _read_xlsx(p: Path, sheet: Optional[str]) -> List[dict]:
                "__at": r}
         for i in range(5):
             row[f"Run {i + 1}"] = ws.cell(r, 16 + i).value
+        if account:
+            row["Account"] = account
+            row["__account_cell"] = f"{head.title}!B1"
         if channel:
             row["Channel"] = channel
         if industry:
@@ -438,6 +441,26 @@ def _melt(rows: List[dict], wide: dict) -> List[dict]:
 
 # --------------------------------------------------------------------------- loading
 
+def _check_workbook_account(rows: List[dict], flag: Optional[str]):
+    """Refuse a workbook whose Account cell names another brand than --account.
+
+    A brand in the file wins over the flag, which only fills blanks. In the
+    model-evaluation workbook the brand is one cell, B1, often left over from
+    the template the workbook was copied from: let it win silently and a run
+    given --account "Acme Bank" is scored as whatever B1 still says. Either
+    could be the mistake, so neither is picked.
+    """
+    cell = rows[0].get("__account_cell")
+    found = _clean(rows[0].get("Account"))
+    if not cell or not flag or not found:
+        return
+    if found.casefold() != flag.strip().casefold():
+        raise DataError(
+            f"The workbook's Account cell ({cell}) says {found!r}, but --account says "
+            f"{flag.strip()!r}. Persado scores the copy for one brand, so fix whichever "
+            f"is wrong: correct the cell, or drop --account to use it.")
+
+
 def load(path, source: str = "generic", metric: str = "click",
          overrides: Optional[Dict[str, str]] = None, min_trials: float = 0,
          need_outcomes: bool = True, default_channel: Optional[str] = None,
@@ -447,6 +470,7 @@ def load(path, source: str = "generic", metric: str = "click",
     if not rows:
         raise DataError(f"No messages found in {path}. Add one row per message with its "
                         f"campaign name.")
+    _check_workbook_account(rows, default_account)
     headers = [h for h in rows[0] if not str(h).startswith("__")]
     overrides = dict(overrides or {})
     layout = "long"
