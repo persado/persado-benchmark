@@ -4,6 +4,23 @@ Each version's changes, newest first. Versions follow
 [semantic versioning](https://semver.org): while the version is 0.x, the
 middle number goes up for any change in what a run does or reports.
 
+## 0.7.0
+
+- Country and language are set like channel, industry and brand: `--country`
+  and `--language` for the whole run, or optional `country` (`market`) and
+  `language` (`lang`) columns for a file that mixes markets. They were read
+  only from `PERSADO_COUNTRY` and `PERSADO_LANGUAGE`, against the rule that
+  nothing describing the copy comes from the environment.
+- With neither given, a run sends `US` and `en`, the API's own defaults; it
+  used to send nothing. Checked live, the scores are identical, so scores
+  cached before stay valid and are not paid for again. For another country
+  with no language given, the API picks the country's language.
+- `lock.json`'s `scored_as`, the report's "Sent as" line, and the context
+  your own model receives now include the country and language.
+- A run that finds `PERSADO_COUNTRY` or `PERSADO_LANGUAGE` set stops and
+  names the flag that replaced it. Ignoring them would have changed the
+  scores of anyone who set them without a word.
+
 ## 0.6.0
 
 - The model-evaluation workbook's Account cell (`B1`) is read as the brand,

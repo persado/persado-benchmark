@@ -53,6 +53,8 @@ class BlindExperiment:
     channel: Optional[str] = None
     industry: Optional[str] = None
     account: Optional[str] = None   # brand name, sent to Persado as account.name
+    country: Optional[str] = None   # where the copy ran; Persado defaults to US
+    language: Optional[str] = None  # the copy's language; Persado's default follows country
 
 
 @dataclass(frozen=True)
@@ -152,6 +154,8 @@ BASE_ALIASES = {
     "account": ["account", "account_name", "brand", "brand_name", "client",
                 "advertiser", "company"],
     "industry": ["industry", "vertical"],
+    "country": ["country", "market"],
+    "language": ["language", "lang"],
 }
 
 # Presets add aliases in front of the generic ones. They are starting points built
@@ -224,7 +228,8 @@ SOURCES = {
 }
 
 FIELDS = ["experiment", "variant", "text", "preheader", "headline", "body", "cta",
-          "successes", "delivered", "sent", "rate", "channel", "industry", "account"]
+          "successes", "delivered", "sent", "rate", "channel", "industry", "account",
+          "country", "language"]
 TOUCHPOINTS = ["text", "preheader", "headline", "body", "cta"]
 
 
@@ -465,7 +470,9 @@ def load(path, source: str = "generic", metric: str = "click",
          overrides: Optional[Dict[str, str]] = None, min_trials: float = 0,
          need_outcomes: bool = True, default_channel: Optional[str] = None,
          default_industry: Optional[str] = None, default_account: Optional[str] = None,
-         limit: Optional[int] = None, sheet: Optional[str] = None) -> Dataset:
+         limit: Optional[int] = None, sheet: Optional[str] = None,
+         default_country: Optional[str] = None,
+         default_language: Optional[str] = None) -> Dataset:
     rows = read_rows(path, sheet)
     if not rows:
         raise DataError(f"No messages found in {path}. Add one row per message with its "
@@ -589,7 +596,9 @@ def load(path, source: str = "generic", metric: str = "click",
             eid, tuple(variants),
             _clean(first.get(mapping.get("channel"))) or default_channel,
             _clean(first.get(mapping.get("industry"))) or default_industry,
-            _clean(first.get(mapping.get("account"))) or default_account))
+            _clean(first.get(mapping.get("account"))) or default_account,
+            _clean(first.get(mapping.get("country"))) or default_country,
+            _clean(first.get(mapping.get("language"))) or default_language))
         placement.update(placed)
         if limit and len(experiments) >= limit:
             break

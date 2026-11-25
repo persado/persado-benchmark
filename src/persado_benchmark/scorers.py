@@ -292,6 +292,13 @@ def post_json(url: str, body: dict, headers: dict, timeout: float = 60,
     return _send(url, body, headers, timeout, retries)
 
 
+#: What a run sends when neither the file nor a flag names them. They are the
+#: API's own defaults, sent explicitly so a run's record says what was used.
+#: Language is sent only with the default country: for any other country the
+#: API picks that country's language, which a fixed "en" would override.
+DEFAULT_COUNTRY, DEFAULT_LANGUAGE = "US", "en"
+
+
 class PersadoScorer(Scorer):
     """Client for Persado's Martech API, POST /v1/performance.
 
@@ -317,8 +324,14 @@ class PersadoScorer(Scorer):
         base = url or os.environ.get("PERSADO_API_URL") or DEFAULT_PERSADO_BASE
         self.url = _api_base(base) + PERFORMANCE_PATH
         self.account = account
-        self.country = country or os.environ.get("PERSADO_COUNTRY")
-        self.language = language or os.environ.get("PERSADO_LANGUAGE")
+        self.country, self.language = country, language
+        for var, flag in (("PERSADO_COUNTRY", "--country"), ("PERSADO_LANGUAGE", "--language")):
+            # Read until 0.7.0. Ignoring a value someone set would change their
+            # scores without a word, so the run stops and says what replaced it.
+            if os.environ.get(var):
+                raise ScorerError(
+                    f"{var} is no longer read. Pass {flag} {os.environ[var]} (or give "
+                    f"the file a {flag[2:]} column) and unset {var}.")
         self.channel, self.industry = channel, industry
         self.timeout = timeout
         if not self.api_key:
@@ -377,16 +390,20 @@ class PersadoScorer(Scorer):
         industry = exp.industry or self.industry
         if industry:
             account["industry"] = _enum(industry)
-        if self.country:
-            account["country"] = self.country.strip().upper()
-        if self.language:
-            account["language"] = self.language.strip().lower()
+        account["country"] = (exp.country or self.country or DEFAULT_COUNTRY).strip().upper()
+        language = exp.language or self.language
+        if not language and account["country"] == DEFAULT_COUNTRY:
+            language = DEFAULT_LANGUAGE
+        if language:
+            account["language"] = language.strip().lower()
         return account
 
     def scored_as(self, experiments) -> list:
-        """Each brand, channel and industry the requests carried, with how many
-        tests carried it, exactly as sent: after --channel, --industry and
-        --account filled blanks and names were turned into the API's values.
+        """Each brand, channel, industry, country and language the requests
+        carried, with how many tests carried it, exactly as sent: after the
+        flags filled blanks, the defaults applied, and names were turned into
+        the API's values. A language left to the API (a country other than the
+        default, with none given) is recorded as null.
 
         Industry changes Persado's score, and a brand Persado works with may
         too, so a score means little without them. A test whose request could
@@ -403,9 +420,8 @@ class PersadoScorer(Scorer):
             combos[key] = combos.get(key, 0) + 1
         out = []
         for (brand, channel, industry, country, language), n in combos.items():
-            row = {"brand": brand, "channel": channel, "industry": industry}
-            row.update({k: v for k, v in (("country", country), ("language", language)) if v})
-            out.append({**row, "tests": n})
+            out.append({"brand": brand, "channel": channel, "industry": industry,
+                        "country": country, "language": language, "tests": n})
         return out
 
     # -- response ---------------------------------------------------------
@@ -501,7 +517,7 @@ class ColumnScorer(Scorer):
 
 def _context(exp: BlindExperiment) -> dict:
     return {"experiment_id": exp.id, "channel": exp.channel, "industry": exp.industry,
-            "account": exp.account,
+            "account": exp.account, "country": exp.country, "language": exp.language,
             "variants": [{"id": v.id, "text": v.text, "fields": v.as_dict()}
                          for v in exp.variants]}
 
@@ -510,7 +526,8 @@ class CallableScorer(Scorer):
     """py:package.module:function or py:path/to/file.py:function.
 
     The function is called as ``function(texts, context)`` and returns one score
-    per text. ``context`` carries experiment_id, channel, industry and variants.
+    per text. ``context`` carries experiment_id, channel, industry, account,
+    country, language and variants.
     """
     repeat = True
 
@@ -659,9 +676,15 @@ class Cached(Scorer):
         return self.inner.scored_as(experiments)
 
     def score(self, exp, run=0):
-        key = hashlib.sha256(json.dumps(
-            [self.inner.identity(), exp.channel, exp.industry, exp.account, run,
-             [v.fields for v in exp.variants]], ensure_ascii=False).encode()).hexdigest()
+        parts = [self.inner.identity(), exp.channel, exp.industry, exp.account, run,
+                 [v.fields for v in exp.variants]]
+        # Country and language join the key only when given. A test without
+        # them is sent the API's defaults, which score exactly as sending
+        # nothing did (checked live), so scores cached before they were sent
+        # stay valid and are not paid for again.
+        if exp.country or exp.language:
+            parts.append([exp.country, exp.language])
+        key = hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode()).hexdigest()
         f = self.dir / f"{key}.json"
         if f.exists():
             return json.loads(f.read_text())
@@ -673,11 +696,13 @@ class Cached(Scorer):
 def build(spec: str, dataset: Dataset, name: Optional[str] = None,
           channel: Optional[str] = None, industry: Optional[str] = None,
           account: Optional[str] = None, cache_dir=None, seed: int = 0,
-          llm_prompt: Optional[str] = None) -> Scorer:
+          llm_prompt: Optional[str] = None, country: Optional[str] = None,
+          language: Optional[str] = None) -> Scorer:
     kind, _, arg = spec.partition(":")
     kind = kind.strip().lower()
     if kind == "persado":
-        s: Scorer = PersadoScorer(channel=channel, industry=industry, account=account)
+        s: Scorer = PersadoScorer(channel=channel, industry=industry, account=account,
+                                  country=country, language=language)
     elif kind == "random":
         s = RandomScorer(seed)
     elif kind in ("length", "shortest-wins"):

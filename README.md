@@ -143,7 +143,9 @@ persado-benchmark run my_export.csv \
 ```
 
 Fields: `experiment`, `variant`, `text`, `preheader`, `headline`, `body`, `cta`,
-`successes`, `delivered`, `sent`, `rate`, `channel`, `industry`.
+`successes`, `delivered`, `sent`, `rate`, `channel`, `industry`, `account`,
+`country`, `language`. The last five are optional: a flag of the same name
+sets them for the whole run.
 
 For a few platforms there are optional presets that already know the export's
 column names: `--source salesforce | klaviyo | sailthru | braze | iterable`
@@ -256,7 +258,8 @@ your model:
   placeholder scores by length.
 
 Both receive the same context for each test: `experiment_id`, `channel`,
-`industry`, `account`, and `variants`, each with its `id`, `text`, and all
+`industry`, `account`, `country`, `language` (`null` where neither the file
+nor a flag gives one), and `variants`, each with its `id`, `text`, and all
 its content parts (text, preheader and so on) as `fields`. Scores are only compared within a test, so
 any scale works.
 
@@ -270,10 +273,10 @@ comparison can be run on it without API access.
    `BlindExperiment` objects, which have no result fields at all.
 2. **Score.** Every scorer ranks the messages within each test.
 3. **Lock.** Predictions are written to `predictions.jsonl` and their SHA-256
-   goes into `lock.json`. So do the brand, channel and industry each request
-   to Persado carried (`scored_as`), as sent, with how many tests carried
-   each: industry changes Persado's score, so a score is only reproducible
-   with them. The report shows them on its "Sent as" line.
+   goes into `lock.json`. So do the brand, channel, industry, country and
+   language each request to Persado carried (`scored_as`), as sent, with how
+   many tests carried each: industry changes Persado's score, so a score is
+   only reproducible with them. The report shows them on its "Sent as" line.
 4. **Reveal.** Results are read only after the lock exists. `evaluate` refuses
    to run if the predictions were edited afterwards.
 5. **Measure.** Metrics and confidence intervals are computed.
@@ -384,7 +387,6 @@ the response and the errors.
 ```bash
 export PERSADO_API_KEY=pmk_…            # from the developer dashboard
 export PERSADO_API_URL=…                # optional, the API base; defaults to https://api.persado.com/api
-export PERSADO_COUNTRY=US PERSADO_LANGUAGE=en   # optional
 ```
 
 The request carries copy, channel and account identity. Unknown fields are
@@ -436,6 +438,16 @@ from the workbook it was copied from is as likely to be the mistake as the
 flag. If any test is left without a brand, the run stops before spending a
 single API call and names those tests. The brand appears in the report header
 and in `lock.json`, so a saved run always says which brand it was scored for.
+
+Country and language work the same way, with defaults: `--country` and
+`--language`, or `country` (also `market`) and `language` (also `lang`)
+columns for a file that mixes markets. Neither is needed for US English. A
+run sends `US` and `en` unless told otherwise, the API's own defaults; for any
+other country without a language, the API uses that country's language,
+since a fixed `en` would score German copy as English. Both go into
+`lock.json` and the report's "Sent as" line. `PERSADO_COUNTRY` and
+`PERSADO_LANGUAGE` are no longer read; a run that finds them set stops and
+names the flag to use.
 
 Responses are cached in `.persado-benchmark/cache`, so an interrupted run
 resumes without paying twice.

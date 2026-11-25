@@ -1,4 +1,5 @@
 import csv
+import hashlib
 import json
 import os
 import tempfile
@@ -493,6 +494,62 @@ class PersadoClient(unittest.TestCase):
                                            "country": "US", "language": "en"})
         self.assertEqual(body["variants"], [{"text": v.text} for v in exp.variants])
 
+    def request_for(self, exp=None, **kw):
+        exp = exp or load(ROOT / "examples/long_counts.csv").experiments[2]
+        self.client(**kw).score(exp)
+        return FakePersado.requests[-1][1]["account"]
+
+    def test_country_and_language_default_to_the_apis_own(self):
+        """US and en, sent explicitly so the run's record names them. Live,
+        they scored exactly as sending neither did."""
+        account = self.request_for()
+        self.assertEqual((account["country"], account["language"]), ("US", "en"))
+
+    def test_another_country_leaves_the_language_to_the_api(self):
+        """A fixed "en" would score German copy as English: the API picks the
+        country's language when none is given."""
+        account = self.request_for(country="de")
+        self.assertEqual(account["country"], "DE")
+        self.assertNotIn("language", account)
+
+    def test_the_file_wins_over_the_flags_for_country_and_language(self):
+        from dataclasses import replace
+        exp = replace(load(ROOT / "examples/long_counts.csv").experiments[2],
+                      country="gb", language="EN")
+        account = self.request_for(exp, country="US", language="es")
+        self.assertEqual((account["country"], account["language"]), ("GB", "en"))
+
+    def test_the_old_environment_variables_stop_the_run(self):
+        """Ignoring them would change scores without a word."""
+        os.environ["PERSADO_COUNTRY"] = "DE"
+        try:
+            with self.assertRaises(scorers.ScorerError) as cm:
+                self.client()
+        finally:
+            os.environ.pop("PERSADO_COUNTRY")
+        self.assertIn("--country DE", str(cm.exception))
+
+    def test_a_cache_from_before_country_and_language_is_still_read(self):
+        """Tests that name neither keep the key they had, so a rerun does not
+        pay again for scores the defaults would reproduce."""
+        exp = load(ROOT / "examples/long_counts.csv").experiments[2]
+        cached = scorers.Cached(self.client(), tempfile.mkdtemp())
+        old_key = hashlib.sha256(json.dumps(
+            [cached.identity(), exp.channel, exp.industry, exp.account, 0,
+             [v.fields for v in exp.variants]], ensure_ascii=False).encode()).hexdigest()
+        Path(cached.dir, f"{old_key}.json").write_text("[1, 2]")
+        self.assertEqual(cached.score(exp), [1, 2])
+        self.assertEqual(FakePersado.requests, [])
+
+    def test_a_country_column_is_read_and_the_flag_fills_blanks(self):
+        path = os.path.join(tempfile.mkdtemp(), "tests.csv")
+        write_csv(path, ["market", "lang", "experiment_id", "text", "unique_clicks", "delivered"],
+                  [[c, l, f"t{i}", f"message {i}{v}", 100 + 50 * v, 5000]
+                   for i, (c, l) in enumerate([("DE", "de"), ("", "")]) for v in (0, 1)])
+        ds = load(path, default_country="FR", default_language="fr")
+        self.assertEqual([(e.country, e.language) for e in ds.experiments],
+                         [("DE", "de"), ("FR", "fr")])
+
     def test_an_endpoint_url_is_reduced_to_its_base(self):
         """PERSADO_API_URL is the base; a pasted endpoint URL is reduced to it."""
         for given in (self.url, self.url + "/", self.url + "/v1/performance",
@@ -745,16 +802,16 @@ class PersadoClient(unittest.TestCase):
         self.assertEqual(code, 0)
         sent = json.loads((out / "lock.json").read_text())["scored_as"]["Persado"]
         self.assertEqual(sent, [
-            {"brand": "Acme Bank", "channel": "EMAIL_SUBJECT",
-             "industry": "RETAIL_ECOMMERCE", "tests": 2},
-            {"brand": "Other Bank", "channel": "EMAIL_SUBJECT",
-             "industry": "RETAIL_ECOMMERCE", "tests": 1}])
+            {"brand": "Acme Bank", "channel": "EMAIL_SUBJECT", "industry": "RETAIL_ECOMMERCE",
+             "country": "US", "language": "en", "tests": 2},
+            {"brand": "Other Bank", "channel": "EMAIL_SUBJECT", "industry": "RETAIL_ECOMMERCE",
+             "country": "US", "language": "en", "tests": 1}])
         # What the lock says is what the requests carried.
         self.assertEqual(
             sorted({(b["account"]["name"], b["channel"], b["account"]["industry"])
                     for _, b, _ in FakePersado.requests}),
             sorted({(c["brand"], c["channel"], c["industry"]) for c in sent}))
-        self.assertIn("Sent as: EMAIL_SUBJECT · RETAIL_ECOMMERCE",
+        self.assertIn("Sent as: EMAIL_SUBJECT · RETAIL_ECOMMERCE · US · en",
                       (out / "report.md").read_text())
 
     def test_a_run_without_an_industry_says_none_was_sent(self):

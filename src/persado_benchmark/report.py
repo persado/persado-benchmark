@@ -23,17 +23,18 @@ def _ci(cell: dict, fmt) -> str:
 
 
 def sent_as(combos: list) -> str:
-    """The channel and industry the scores were asked for. Industry changes
-    Persado's score, so a run sent without one says so rather than leaving a
-    blank a reader would take for "any"."""
+    """The channel, industry, country and language the scores were asked for.
+    Industry changes Persado's score, so a run sent without one says so rather
+    than leaving a blank a reader would take for "any"."""
     pairs = []
     for c in combos:
-        pair = f"{c['channel']} · {c.get('industry') or 'no industry sent'}"
+        pair = " · ".join([c["channel"], c.get("industry") or "no industry sent"]
+                          + [v for v in (c.get("country"), c.get("language")) if v])
         if pair not in pairs:
             pairs.append(pair)
     if len(pairs) == 1:
         return pairs[0]
-    return f"{len(pairs)} channel/industry pairs: " + "; ".join(pairs[:3]) + (
+    return f"{len(pairs)} combinations: " + "; ".join(pairs[:3]) + (
         " …" if len(pairs) > 3 else "") + " (lock.json lists each)"
 
 

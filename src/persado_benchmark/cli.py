@@ -33,6 +33,13 @@ def _data_args(p):
                    help="brand name for all rows if the file has no account column; "
                         "Persado's API requires one. It changes the score only for a "
                         "brand Persado already works with, so use the real name")
+    p.add_argument("--country", metavar="CODE",
+                   help="country the copy ran in, as a two-letter code, for all rows if "
+                        "the file has no country column (default: US)")
+    p.add_argument("--language", metavar="CODE",
+                   help="language of the copy, as a two-letter code, for all rows if the "
+                        "file has no language column (default: en for US; for another "
+                        "country, Persado uses that country's language)")
     p.add_argument("--limit", type=int, help="only use the first N experiments")
 
 
@@ -79,7 +86,9 @@ def _load(args, need_outcomes=True) -> Dataset:
         overrides[f.strip()] = col.strip()
     return load(args.file, args.source, args.metric, overrides, args.min_trials,
                 need_outcomes, args.channel, args.industry,
-                getattr(args, "account", None), args.limit, args.sheet)
+                getattr(args, "account", None), args.limit, args.sheet,
+                default_country=getattr(args, "country", None),
+                default_language=getattr(args, "language", None))
 
 
 def _no_experiments(ds: Dataset):
@@ -93,6 +102,7 @@ def _build_scorers(args, ds: Dataset):
     cache = None if args.no_cache else args.cache_dir
     template = Path(args.llm_prompt).read_text(encoding="utf-8") if args.llm_prompt else None
     kw = dict(channel=args.channel, industry=args.industry, account=args.account,
+              country=args.country, language=args.language,
               cache_dir=cache, seed=args.seed, llm_prompt=template)
     out = [sc.build(args.scorer, ds, **kw)]
     for item in args.baseline:
