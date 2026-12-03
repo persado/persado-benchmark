@@ -19,11 +19,15 @@ prefer it to `PYTHONPATH`. `tests/__init__.py` exists so that discovery works â€
 don't delete it.
 
 Releasing: the version lives only in `src/persado_benchmark/__init__.py`. Bump
-it and add the version's entry to `CHANGELOG.md` in the same commit. Pushing a
-tag `vX.Y.Z` publishes, so push one only to release: `.github/workflows/release.yml` tests,
-checks the tag against the version, builds, and publishes to PyPI by trusted
-publishing. It refuses while `LICENSE` is MIT (commercial use is ruled out).
-Running the workflow by hand sends the build to TestPyPI instead. The sdist
+it and add the version's entry to `CHANGELOG.md` in the same commit. CI and
+release run on GitLab (`origin`, `.gitlab-ci.yml`); the `github` remote is the
+public mirror and runs nothing. A tag `vX.Y.Z` pushed to `origin` tests, checks
+the tag against the version and builds; publishing to PyPI is a manual job in
+that pipeline, so push a tag only to release. It refuses while `LICENSE` is
+MIT (commercial use is ruled out). Running the pipeline by hand on a branch
+offers the build to TestPyPI instead. Publishing uses API tokens held as
+masked, protected CI/CD variables (`PYPI_API_TOKEN`, `TESTPYPI_API_TOKEN`):
+PyPI's trusted publishing does not accept a self-hosted GitLab. The sdist
 carries the package only (`MANIFEST.in`): tests run from the repository.
 
 ## Rules that are not negotiable

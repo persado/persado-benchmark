@@ -1,0 +1,107 @@
+# CI and release. GitLab is where both run; the GitHub repository is a public
+# mirror and runs nothing.
+#
+# - Every push and merge request: the suite on the oldest and newest Python
+#   supported, and the demo end to end.
+# - A tag vX.Y.Z: test, check the tag against the package version, build, and
+#   publish to PyPI once someone starts the manual "pypi" job. A PyPI release
+#   cannot be taken back, so a tag alone never publishes.
+# - "Run pipeline" by hand on a branch: the same build, offered to TestPyPI
+#   as a dry run.
+#
+# PyPI's trusted publishing does not accept a self-hosted GitLab, so publishing
+# uses API tokens kept as masked, protected CI/CD variables, PYPI_API_TOKEN and
+# TESTPYPI_API_TOKEN: never in a file. Protect the v* tags too, so that only
+# maintainers can create a tag that reaches the token.
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_PIPELINE_SOURCE == "web"
+    # A branch with an open merge request is tested by the request's pipeline.
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH
+    - if: $CI_COMMIT_TAG
+
+stages: [test, build, publish]
+
+variables:
+  PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+cache:
+  key: pip
+  paths: [.cache/pip]
+
+test:
+  stage: test
+  image: python:${PYTHON}
+  parallel:
+    matrix:
+      - PYTHON: ["3.9", "3.13"]
+  rules:
+    - if: $CI_COMMIT_TAG == null
+  script:
+    - pip install -e ".[excel]"
+    - python -m unittest discover -s tests -t . -v
+    - persado-benchmark demo --out /tmp/demo
+
+build:
+  stage: build
+  image: python:3.13
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v/
+    - if: $CI_PIPELINE_SOURCE == "web"
+  script:
+    - pip install -e ".[excel]" build twine
+    - python -m unittest discover -s tests -t .
+    - |
+      if [ -n "$CI_COMMIT_TAG" ]; then
+        version=$(python -c "import persado_benchmark; print(persado_benchmark.__version__)")
+        if [ "v$version" != "$CI_COMMIT_TAG" ]; then
+          echo "Tag $CI_COMMIT_TAG does not match the package version $version."
+          exit 1
+        fi
+      fi
+    # Commercial use is ruled out, and MIT allows it: nothing is published
+    # under MIT by accident. Passes on its own while LICENSE is not MIT.
+    - |
+      if head -1 LICENSE | grep -q "^MIT License"; then
+        echo "LICENSE is still MIT, which allows commercial use. Replace it before publishing."
+        exit 1
+      fi
+    - python -m build
+    - twine check --strict dist/*
+  artifacts:
+    paths: [dist/]
+    expire_in: 1 week
+
+.publish:
+  stage: publish
+  image: python:3.13
+  needs: [build]
+  variables:
+    TWINE_USERNAME: __token__
+    TWINE_NON_INTERACTIVE: "1"
+  before_script:
+    - pip install twine
+
+testpypi:
+  extends: .publish
+  environment: testpypi
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_TAG == null
+      when: manual
+  script:
+    - TWINE_PASSWORD="$TESTPYPI_API_TOKEN" twine upload --repository-url https://test.pypi.org/legacy/ dist/*
+
+pypi:
+  extends: .publish
+  environment: pypi
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/
+      when: manual
+  allow_failure: false
+  script:
+    - TWINE_PASSWORD="$PYPI_API_TOKEN" twine upload dist/*
