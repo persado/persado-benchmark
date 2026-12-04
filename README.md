@@ -13,6 +13,14 @@ what actually happened.
 - Same rules as Persado's model-evaluation workbook, so the numbers match
 - Zero dependencies: Python 3.9+ standard library only
 
+## Sign-up
+
+Create your account and get your api key: https://api.persado.com/developers
+
+also, you can browser our documentation: https://api.persado.com/api/
+
+## Install
+
 ```bash
 pip install persado-benchmark          # or: git clone … && pip install -e .
 persado-benchmark demo                 # 50 synthetic tests, no API key needed
@@ -36,7 +44,7 @@ One row per message. Rows with the same campaign name form one A/B test.
 Copy the text and the two numbers from whatever tool sent the messages.
 
 ```bash
-export PERSADO_API_KEY=…
+export PERSADO_API_KEY=…               # to sign up and get your key go to https://api.persado.com/developers
 export PERSADO_API_URL=…               # optional: API base, if not https://api.persado.com/api
 export LLM_API_KEY=…                   # optional, for the LLM comparison
 
