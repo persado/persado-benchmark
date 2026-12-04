@@ -17,7 +17,7 @@ what actually happened.
 
 Create your account and get your api key: https://api.persado.com/developers
 
-also, you can browser our documentation: https://api.persado.com/api/
+also, you can browser our documentation: https://api.persado.com/api
 
 ## Install
 
