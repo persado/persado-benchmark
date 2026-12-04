@@ -13,12 +13,6 @@ what actually happened.
 - Same rules as Persado's model-evaluation workbook, so the numbers match
 - Zero dependencies: Python 3.9+ standard library only
 
-## Sign-up
-
-Create your account and get your api key: https://api.persado.com/developers
-
-also, you can browser our documentation: https://api.persado.com/api
-
 ## Install
 
 ```bash
@@ -28,8 +22,29 @@ persado-benchmark demo                 # 50 synthetic tests, no API key needed
 
 ## Quick start
 
+Four steps, from no key to a verdict. Before you start: the A/B tests you
+already ran, with each message's text and its result. About 50 tests is a
+good starting set; fewer still runs, with wider intervals.
+
+### 1. Get an API key
+
+Create an account and a key at
+[api.persado.com/developers](https://api.persado.com/developers); the API's
+documentation is at [api.persado.com/api](https://api.persado.com/api). Put
+the key in your environment, not in a file:
+
 ```bash
-persado-benchmark template             # writes ab_tests.csv to fill in
+export PERSADO_API_KEY=pmk_…
+```
+
+Each test costs one call per message per run. A run scores every test 5
+times, to check the rankings hold, so a 50-test file of two messages each
+spends 500 run units. `--runs 1` spends a fifth of that.
+
+### 2. Fill in the template
+
+```bash
+persado-benchmark template             # writes ab_tests.csv
 ```
 
 ```csv
@@ -40,19 +55,42 @@ Welcome email,Welcome! Here is what to do first,1210,9400
 Welcome email,You're in. Start with these three things,1105,9350
 ```
 
-One row per message. Rows with the same campaign name form one A/B test.
-Copy the text and the two numbers from whatever tool sent the messages.
+One row per message; rows with the same campaign name form one A/B test.
+Replace the example rows with your own, copying the text and the two numbers
+from whatever tool sent the messages. A file you already have works too, in
+most layouts and formats: see [Your data](#your-data), and run
+`persado-benchmark inspect <file>` to see how it will be read.
+
+### 3. Score
 
 ```bash
-export PERSADO_API_KEY=…               # to sign up and get your key go to https://api.persado.com/developers
-export PERSADO_API_URL=…               # optional: API base, if not https://api.persado.com/api
-export LLM_API_KEY=…                   # optional, for the LLM comparison
-
-persado-benchmark run ab_tests.csv --baseline LLM=llm:<model-name>
+persado-benchmark run ab_tests.csv --account "Your Brand" --industry "Financial Services"
 ```
 
-The report has this shape. The numbers below come from `persado-benchmark demo`,
-which uses simulated tests and simulated scorers; they are not Persado results.
+Persado scores each message without seeing any result. The scores are locked
+(hashed and written to disk) before the results are read, so nothing can be
+adjusted after the fact.
+
+- `--account` is required: the API scores copy for a brand. Use the real
+  name; it matters only if Persado already works with that brand.
+- `--industry` changes the score, so give the one the copy was written for.
+- `--channel` defaults to email subject lines; for texts, pass `--channel sms`.
+- Country and language default to the US and English: `--country` and
+  `--language` change them.
+
+Each can be a column in the file instead, for a file that mixes them. To put
+an LLM through the same test, add `--baseline LLM=llm:<model-name>` with
+`LLM_API_KEY` set; your own model joins the same way (see
+[Compare with your own model](#compare-with-your-own-model)).
+
+If the run stops (the key's quota, a lost connection), run the same command
+again: scores already received are cached and are not paid for twice.
+
+### 4. Read the report
+
+The report is printed when scoring ends. It has this shape; the numbers below
+come from `persado-benchmark demo`, which uses simulated tests and simulated
+scorers, so they are not Persado results.
 
 ```
 A/B tests:           50
@@ -75,9 +113,18 @@ ALL 50 TESTS, NOTHING FILTERED
   …
 ```
 
-Each run writes `report.md`, `results.json`, `predictions.jsonl` and `lock.json`
-to `runs/<timestamp>/`, and a copy of your file with the scores added (see
-[The scored file](#the-scored-file)).
+Start with **Calls the winner**: how often the top-scored message was the one
+that won. It counts only tests with a clear winner, which is why fewer tests
+are judged than were scored, and the bracket is its 95% confidence interval.
+Compare it with the **Random baseline**, what guessing would score on the same
+tests. [Metrics](#metrics) explains every number, and
+[Reading the result fairly](#reading-the-result-fairly) what a good result
+does and does not show.
+
+Everything is saved in `runs/<timestamp>/`: `report.md`, `results.json`, and
+`predictions.jsonl` with `lock.json`, the record of what was predicted before
+the results were read. Next to them is your own file again with a
+`persado_score` column added (see [The scored file](#the-scored-file)).
 
 ## Your data
 
