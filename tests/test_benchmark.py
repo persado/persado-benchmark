@@ -388,6 +388,68 @@ class LLMPrompt(unittest.TestCase):
         self.assertIn("LLM", res["scorers"])
         self.assertIn("LLM", res["head_to_head"])
 
+    def _llm_env(self, **env):
+        from unittest import mock
+        clean = {k: v for k, v in os.environ.items()
+                 if k not in ("LLM_API_KEY", "LLM_BASE_URL", "OPENAI_API_KEY",
+                              "ANTHROPIC_API_KEY")}
+        clean.update(env)
+        return mock.patch.dict(os.environ, clean, clear=True)
+
+    def test_provider_brings_its_own_endpoint_and_key(self):
+        ds = load(ROOT / "examples/worked_example.csv")
+        with self._llm_env(OPENAI_API_KEY="o-key", ANTHROPIC_API_KEY="a-key",
+                           LLM_BASE_URL="https://elsewhere/v1", LLM_API_KEY="l-key"):
+            a = scorers.build("llm:anthropic:claude-x", ds)
+            o = scorers.build("llm:OpenAI:gpt-x", ds)
+            plain = scorers.build("llm:gpt-x", ds)
+        self.assertEqual((a.base, a.key, a.model, a.name),
+                         ("https://api.anthropic.com/v1", "a-key", "claude-x", "claude-x"))
+        self.assertEqual((o.base, o.key, o.model), ("https://api.openai.com/v1", "o-key", "gpt-x"))
+        # without a provider, nothing changes: LLM_BASE_URL and LLM_API_KEY decide
+        self.assertEqual((plain.base, plain.key, plain.model),
+                         ("https://elsewhere/v1", "l-key", "gpt-x"))
+        # different endpoints never share cached scores
+        self.assertNotEqual(a.identity(), plain.identity())
+
+    def test_colon_in_a_model_name_is_not_a_provider(self):
+        ds = load(ROOT / "examples/worked_example.csv")
+        with self._llm_env(LLM_API_KEY="l-key", LLM_BASE_URL="http://localhost:11434/v1"):
+            s = scorers.build("llm:llama3:8b", ds)
+        self.assertEqual((s.model, s.base), ("llama3:8b", "http://localhost:11434/v1"))
+
+    def test_provider_without_its_key_names_the_variable(self):
+        ds = load(ROOT / "examples/worked_example.csv")
+        with self._llm_env(LLM_API_KEY="l-key", OPENAI_API_KEY="o-key"):
+            with self.assertRaises(scorers.ScorerError) as e:
+                scorers.build("llm:anthropic:claude-x", ds)
+        self.assertIn("ANTHROPIC_API_KEY", str(e.exception))
+
+    def test_two_providers_in_one_run(self):
+        from unittest import mock
+        seen = []
+
+        def fake_post(url, body, headers, *a, **k):
+            seen.append((url, headers["Authorization"], body["model"]))
+            import re
+            n = len(re.findall(r"(?m)^\d+\. ", body["messages"][1]["content"]))
+            return {"choices": [{"message": {"content": json.dumps(
+                {"scores": list(range(n, 0, -1))})}}]}
+
+        src = str(ROOT / "examples/worked_example.csv")
+        out = tempfile.mkdtemp()
+        with self._llm_env(OPENAI_API_KEY="o-key", ANTHROPIC_API_KEY="a-key"), \
+                mock.patch.object(scorers, "post_json", fake_post):
+            self.assertEqual(main(["run", src, "--scorer", "workbook", "--runs", "1",
+                                   "--baseline", "Claude=llm:anthropic:claude-x",
+                                   "--baseline", "GPT=llm:openai:gpt-x",
+                                   "--no-cache", "--bootstrap", "50", "--out", out]), 0)
+        self.assertEqual({(u, h) for u, h, _ in seen},
+                         {("https://api.anthropic.com/v1/chat/completions", "Bearer a-key"),
+                          ("https://api.openai.com/v1/chat/completions", "Bearer o-key")})
+        res = json.loads(Path(out, "results.json").read_text())["result"]
+        self.assertTrue({"Claude", "GPT"} <= set(res["scorers"]))
+
     def test_template(self):
         path = os.path.join(tempfile.mkdtemp(), "t.csv")
         self.assertEqual(main(["template", "--out", path]), 0)

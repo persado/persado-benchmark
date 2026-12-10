@@ -47,7 +47,7 @@ def _score_args(p):
     p.add_argument("--scorer", default="persado", metavar="SPEC",
                    help="model under test (default: persado). Specs: persado, "
                         "column:<header>, py:<module-or-file>:<func>, cmd:<command>, "
-                        "llm:<model>, reply:<file>, workbook, length, random")
+                        "llm:[openai:|anthropic:]<model>, reply:<file>, workbook, length, random")
     p.add_argument("--baseline", action="append", default=[], metavar="NAME=SPEC",
                    help="model to compare against, e.g. --baseline internal=column:model_score")
     p.add_argument("--runs", type=int, default=5,

@@ -4,6 +4,16 @@ Each version's changes, newest first. Versions follow
 [semantic versioning](https://semver.org): while the version is 0.x, the
 middle number goes up for any change in what a run does or reports.
 
+## 0.8.0
+
+- An `llm:` baseline can name its provider, `llm:anthropic:<model>` or
+  `llm:openai:<model>`, and then uses that provider's endpoint and key
+  (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`). The endpoint and key came only
+  from `LLM_BASE_URL` and `LLM_API_KEY`, which a run sets once, so models
+  from two providers could not be compared in one report. `llm:<model>`
+  without a provider works as before, and a colon that is part of a model's
+  name, as in `llm:llama3:8b`, is not read as a provider.
+
 ## 0.7.0
 
 - Country and language are set like channel, industry and brand: `--country`

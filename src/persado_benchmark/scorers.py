@@ -11,6 +11,8 @@ Specs accepted on the command line:
     py:<module-or-file>:<func>  your model: func(texts, context) -> list of scores
     cmd:<shell command>         any language: JSON on stdin, JSON list of scores on stdout
     llm:<model>                 any OpenAI-compatible chat endpoint (LLM_API_KEY, LLM_BASE_URL)
+    llm:<provider>:<model>      a named provider with its own key: openai (OPENAI_API_KEY),
+                                anthropic (ANTHROPIC_API_KEY)
     reply:<file>                replies pasted back from a chat assistant (see `prompt`)
     workbook                    scores in a Persado workbook that came back scored
     length | random             trivial baselines
@@ -568,8 +570,22 @@ class CommandScorer(Scorer):
             raise ScorerError(f"{self.name}: stdout was not JSON: {proc.stdout[:200]!r}")
 
 
+#: Providers an llm: spec can name, each with its own endpoint and key, so one
+#: run can put models from several providers side by side. Each speaks the
+#: OpenAI chat-completions format, so one client serves them all.
+LLM_PROVIDERS = {
+    "openai": ("https://api.openai.com/v1", "OPENAI_API_KEY"),
+    "anthropic": ("https://api.anthropic.com/v1", "ANTHROPIC_API_KEY"),
+}
+
+
 class LLMScorer(Scorer):
-    """llm:<model> - a general-purpose LLM as a baseline, via an OpenAI-compatible API.
+    """llm:[<provider>:]<model> - a general-purpose LLM as a baseline, via an
+    OpenAI-compatible API.
+
+    Without a provider, the endpoint and key come from LLM_BASE_URL and
+    LLM_API_KEY, which one run can set only once. A provider from
+    ``LLM_PROVIDERS`` brings its own endpoint and key instead.
 
     Uses the published prompt in prompts.py (or --llm-prompt), one test per call.
     """
@@ -577,14 +593,21 @@ class LLMScorer(Scorer):
     cacheable = True
 
     def __init__(self, model: str, name: str, metric: str = "click",
-                 template: Optional[str] = None):
+                 template: Optional[str] = None, provider: Optional[str] = None):
         self.name, self.model, self.metric = name, model, metric
         self.template = template or prompts.TEMPLATE
+        if provider:
+            self.base, key_var = LLM_PROVIDERS[provider]
+            self.key = os.environ.get(key_var)
+            if not self.key:
+                raise ScorerError(f"llm:{provider}:{model} needs {key_var}.")
+            return
         self.base = (os.environ.get("LLM_BASE_URL") or "https://api.openai.com/v1").rstrip("/")
         self.key = os.environ.get("LLM_API_KEY") or os.environ.get("OPENAI_API_KEY")
         if not self.key:
             raise ScorerError("llm: scorer needs LLM_API_KEY (and LLM_BASE_URL for "
-                              "non-OpenAI endpoints). No API key? Use `persado-benchmark "
+                              "non-OpenAI endpoints), or a provider: llm:anthropic:<model> "
+                              "or llm:openai:<model>. No API key? Use `persado-benchmark "
                               "prompt` and paste the prompt into any chat assistant.")
 
     def identity(self):
@@ -714,7 +737,14 @@ def build(spec: str, dataset: Dataset, name: Optional[str] = None,
     elif kind == "cmd" and arg:
         s = CommandScorer(arg, name or "command")
     elif kind == "llm" and arg:
-        s = LLMScorer(arg, name or arg, dataset.metric, llm_prompt)
+        # A known provider before a colon names it; any other colon belongs to
+        # the model's own name, as in llama3:8b on a local endpoint.
+        provider, sep, model = arg.partition(":")
+        if sep and model and provider.strip().lower() in LLM_PROVIDERS:
+            s = LLMScorer(model, name or model, dataset.metric, llm_prompt,
+                          provider=provider.strip().lower())
+        else:
+            s = LLMScorer(arg, name or arg, dataset.metric, llm_prompt)
     elif kind == "reply" and arg:
         s = ReplyScorer(arg, name or "LLM")
     elif kind == "workbook":
