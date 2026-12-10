@@ -239,7 +239,9 @@ persado-benchmark run ab_tests.csv --baseline LLM=llm:<model-name>
 
 To compare models from more than one provider in one run, name the provider:
 each uses its own key, `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`, so the run
-needs no `LLM_*` variables.
+needs no `LLM_*` variables. `OPENAI_BASE_URL`, if set, sends the `openai` ones
+to that address instead, as it does for OpenAI's own SDK: for a key issued by
+a gateway that speaks OpenAI's format.
 
 ```bash
 persado-benchmark run ab_tests.csv \

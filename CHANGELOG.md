@@ -4,6 +4,12 @@ Each version's changes, newest first. Versions follow
 [semantic versioning](https://semver.org): while the version is 0.x, the
 middle number goes up for any change in what a run does or reports.
 
+## 0.8.1
+
+- `llm:openai:<model>` goes to `OPENAI_BASE_URL` when it is set, as OpenAI's
+  own SDK does. It always went to `api.openai.com`, so an `OPENAI_API_KEY`
+  issued by a gateway that speaks OpenAI's format was refused there.
+
 ## 0.8.0
 
 - An `llm:` baseline can name its provider, `llm:anthropic:<model>` or

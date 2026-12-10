@@ -392,7 +392,8 @@ class LLMPrompt(unittest.TestCase):
         from unittest import mock
         clean = {k: v for k, v in os.environ.items()
                  if k not in ("LLM_API_KEY", "LLM_BASE_URL", "OPENAI_API_KEY",
-                              "ANTHROPIC_API_KEY")}
+                              "OPENAI_BASE_URL", "ANTHROPIC_API_KEY",
+                              "ANTHROPIC_BASE_URL")}
         clean.update(env)
         return mock.patch.dict(os.environ, clean, clear=True)
 
@@ -411,6 +412,16 @@ class LLMPrompt(unittest.TestCase):
                          ("https://elsewhere/v1", "l-key", "gpt-x"))
         # different endpoints never share cached scores
         self.assertNotEqual(a.identity(), plain.identity())
+
+    def test_openai_base_url_moves_the_openai_provider_only(self):
+        # a key issued by a gateway is useless at api.openai.com
+        ds = load(ROOT / "examples/worked_example.csv")
+        with self._llm_env(OPENAI_API_KEY="o-key", OPENAI_BASE_URL="https://gateway/",
+                           ANTHROPIC_API_KEY="a-key", ANTHROPIC_BASE_URL="https://x"):
+            o = scorers.build("llm:openai:gpt-x", ds)
+            a = scorers.build("llm:anthropic:claude-x", ds)
+        self.assertEqual(o.base, "https://gateway")
+        self.assertEqual(a.base, "https://api.anthropic.com/v1")
 
     def test_colon_in_a_model_name_is_not_a_provider(self):
         ds = load(ROOT / "examples/worked_example.csv")

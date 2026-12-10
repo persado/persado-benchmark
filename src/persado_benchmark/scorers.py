@@ -572,10 +572,14 @@ class CommandScorer(Scorer):
 
 #: Providers an llm: spec can name, each with its own endpoint and key, so one
 #: run can put models from several providers side by side. Each speaks the
-#: OpenAI chat-completions format, so one client serves them all.
+#: OpenAI chat-completions format, so one client serves them all. The third
+#: entry is the variable that moves the endpoint: OPENAI_BASE_URL, as the
+#: OpenAI SDK reads it, so a key issued by a gateway that speaks OpenAI's
+#: format goes to that gateway. ANTHROPIC_BASE_URL is not read: it names
+#: Anthropic's own API, not the OpenAI-format endpoint used here.
 LLM_PROVIDERS = {
-    "openai": ("https://api.openai.com/v1", "OPENAI_API_KEY"),
-    "anthropic": ("https://api.anthropic.com/v1", "ANTHROPIC_API_KEY"),
+    "openai": ("https://api.openai.com/v1", "OPENAI_API_KEY", "OPENAI_BASE_URL"),
+    "anthropic": ("https://api.anthropic.com/v1", "ANTHROPIC_API_KEY", None),
 }
 
 
@@ -597,7 +601,8 @@ class LLMScorer(Scorer):
         self.name, self.model, self.metric = name, model, metric
         self.template = template or prompts.TEMPLATE
         if provider:
-            self.base, key_var = LLM_PROVIDERS[provider]
+            base, key_var, base_var = LLM_PROVIDERS[provider]
+            self.base = ((base_var and os.environ.get(base_var)) or base).rstrip("/")
             self.key = os.environ.get(key_var)
             if not self.key:
                 raise ScorerError(f"llm:{provider}:{model} needs {key_var}.")
