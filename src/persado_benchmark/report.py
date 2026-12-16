@@ -83,6 +83,8 @@ def render(result: dict, meta: dict, markdown: bool = False) -> str:
             f"Messages scored:     {result['variants']:,}"]
     bits = [b for b in (meta.get("source"), meta.get("metric") and f"outcome: {meta['metric']}",
                         meta.get("runs") and f"{meta['runs']} runs per scorer",
+                        (meta.get("lock") or {}).get("llm_temperature") is not None
+                        and f"LLM temperature {meta['lock']['llm_temperature']:g}",
                         meta.get("concurrency")
                         and calls_at_a_time(meta["concurrency"]),
                         (meta.get("rate_limited") or {}).get("responses")

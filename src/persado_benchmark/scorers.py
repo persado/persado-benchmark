@@ -592,13 +592,19 @@ class LLMScorer(Scorer):
     ``LLM_PROVIDERS`` brings its own endpoint and key instead.
 
     Uses the published prompt in prompts.py (or --llm-prompt), one test per call.
+
+    temperature (--llm-temperature) is sent only when given: some models refuse
+    the parameter outright (Claude Opus 5.5 answers that it is deprecated), so
+    by default each model samples as its provider decides.
     """
     repeat = True
     cacheable = True
 
     def __init__(self, model: str, name: str, metric: str = "click",
-                 template: Optional[str] = None, provider: Optional[str] = None):
+                 template: Optional[str] = None, provider: Optional[str] = None,
+                 temperature: Optional[float] = None):
         self.name, self.model, self.metric = name, model, metric
+        self.temperature = temperature
         self.template = template or prompts.TEMPLATE
         if provider:
             base, key_var, base_var = LLM_PROVIDERS[provider]
@@ -617,16 +623,20 @@ class LLMScorer(Scorer):
 
     def identity(self):
         digest = hashlib.sha1((prompts.SYSTEM + self.template).encode()).hexdigest()
-        return f"llm|{self.base}|{self.model}|{self.metric}|{digest}"
+        # A temperature changes the replies, so cached ones from a run without
+        # it (or with another) must not stand in for them.
+        t = "" if self.temperature is None else f"|t={self.temperature:g}"
+        return f"llm|{self.base}|{self.model}|{self.metric}|{digest}{t}"
 
     def score(self, exp, run=0):
-        data = post_json(
-            f"{self.base}/chat/completions",
-            {"model": self.model,
-             "messages": [{"role": "system", "content": prompts.SYSTEM},
-                          {"role": "user",
-                           "content": prompts.render_single(exp, self.metric, self.template)}]},
-            {"Authorization": f"Bearer {self.key}"})
+        body = {"model": self.model,
+                "messages": [{"role": "system", "content": prompts.SYSTEM},
+                             {"role": "user",
+                              "content": prompts.render_single(exp, self.metric, self.template)}]}
+        if self.temperature is not None:
+            body["temperature"] = self.temperature
+        data = post_json(f"{self.base}/chat/completions", body,
+                         {"Authorization": f"Bearer {self.key}"})
         content = data["choices"][0]["message"]["content"]
         try:
             return _check(prompts.parse_scores(content), exp, self.name)
@@ -725,7 +735,7 @@ def build(spec: str, dataset: Dataset, name: Optional[str] = None,
           channel: Optional[str] = None, industry: Optional[str] = None,
           account: Optional[str] = None, cache_dir=None, seed: int = 0,
           llm_prompt: Optional[str] = None, country: Optional[str] = None,
-          language: Optional[str] = None) -> Scorer:
+          language: Optional[str] = None, llm_temperature: Optional[float] = None) -> Scorer:
     kind, _, arg = spec.partition(":")
     kind = kind.strip().lower()
     if kind == "persado":
@@ -747,9 +757,10 @@ def build(spec: str, dataset: Dataset, name: Optional[str] = None,
         provider, sep, model = arg.partition(":")
         if sep and model and provider.strip().lower() in LLM_PROVIDERS:
             s = LLMScorer(model, name or model, dataset.metric, llm_prompt,
-                          provider=provider.strip().lower())
+                          provider=provider.strip().lower(), temperature=llm_temperature)
         else:
-            s = LLMScorer(arg, name or arg, dataset.metric, llm_prompt)
+            s = LLMScorer(arg, name or arg, dataset.metric, llm_prompt,
+                          temperature=llm_temperature)
     elif kind == "reply" and arg:
         s = ReplyScorer(arg, name or "LLM")
     elif kind == "workbook":

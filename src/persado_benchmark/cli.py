@@ -54,6 +54,9 @@ def _score_args(p):
                    help="score each test N times to measure ranking stability (default: 5)")
     p.add_argument("--llm-prompt", metavar="FILE",
                    help="use your own prompt template for llm: baselines")
+    p.add_argument("--llm-temperature", type=float, metavar="T",
+                   help="sampling temperature for llm: baselines, e.g. 0 (default: "
+                        "not sent, the provider's own; some models refuse it)")
     p.add_argument("--concurrency", type=int, default=1,
                    help="calls to Persado in flight at once (default: 1); the "
                         "key's rate limit sets the pace, so more rarely helps")
@@ -103,7 +106,8 @@ def _build_scorers(args, ds: Dataset):
     template = Path(args.llm_prompt).read_text(encoding="utf-8") if args.llm_prompt else None
     kw = dict(channel=args.channel, industry=args.industry, account=args.account,
               country=args.country, language=args.language,
-              cache_dir=cache, seed=args.seed, llm_prompt=template)
+              cache_dir=cache, seed=args.seed, llm_prompt=template,
+              llm_temperature=getattr(args, "llm_temperature", None))
     out = [sc.build(args.scorer, ds, **kw)]
     for item in args.baseline:
         name, sep, spec = item.partition("=")
@@ -212,6 +216,10 @@ def _score_and_lock(ds: Dataset, scorer_list, args, out: Path, extra: dict):
     scored_as = {n: c for n, c in scored_as.items() if c}
     if scored_as:
         extra = {**extra, "scored_as": scored_as}
+    temps = {getattr(s, "inner", s).temperature for s in scorer_list
+             if isinstance(getattr(s, "inner", s), sc.LLMScorer)} - {None}
+    if temps:
+        extra = {**extra, "llm_temperature": temps.pop()}
     lock = harness.write_predictions(out, ds.experiments, preds, extra)
     from_file = {s.name for s in scorer_list
                  if isinstance(getattr(s, "inner", s), (sc.ColumnScorer, sc.WorkbookScorer))}

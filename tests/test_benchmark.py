@@ -461,6 +461,43 @@ class LLMPrompt(unittest.TestCase):
         res = json.loads(Path(out, "results.json").read_text())["result"]
         self.assertTrue({"Claude", "GPT"} <= set(res["scorers"]))
 
+    def _temperature_run(self, *flags):
+        from unittest import mock
+        bodies = []
+
+        def fake_post(url, body, headers, *a, **k):
+            bodies.append(body)
+            import re
+            n = len(re.findall(r"(?m)^\d+\. ", body["messages"][1]["content"]))
+            return {"choices": [{"message": {"content": json.dumps(
+                {"scores": list(range(n, 0, -1))})}}]}
+
+        src = str(ROOT / "examples/worked_example.csv")
+        out = tempfile.mkdtemp()
+        with self._llm_env(OPENAI_API_KEY="o-key"), \
+                mock.patch.object(scorers, "post_json", fake_post):
+            self.assertEqual(main(["run", src, "--scorer", "workbook", "--runs", "1",
+                                   "--baseline", "GPT=llm:openai:gpt-x", *flags,
+                                   "--no-cache", "--bootstrap", "50", "--out", out]), 0)
+        return bodies, Path(out, "report.md").read_text()
+
+    def test_llm_temperature_is_sent_and_reported_only_when_given(self):
+        # Some models refuse the parameter (Claude Opus 5.5 calls it deprecated),
+        # so it must stay out of the request unless asked for.
+        bodies, text = self._temperature_run()
+        self.assertTrue(bodies and all("temperature" not in b for b in bodies))
+        self.assertNotIn("LLM temperature", text)
+        bodies, text = self._temperature_run("--llm-temperature", "0")
+        self.assertTrue(bodies and all(b["temperature"] == 0 for b in bodies))
+        self.assertIn("LLM temperature 0", text)
+
+    def test_llm_temperature_is_part_of_the_cache_identity(self):
+        ds = load(ROOT / "examples/worked_example.csv")
+        with self._llm_env(OPENAI_API_KEY="o-key"):
+            ids = {scorers.build("llm:openai:gpt-x", ds, llm_temperature=t).identity()
+                   for t in (None, 0.0, 1.0)}
+        self.assertEqual(len(ids), 3)
+
     def test_template(self):
         path = os.path.join(tempfile.mkdtemp(), "t.csv")
         self.assertEqual(main(["template", "--out", path]), 0)

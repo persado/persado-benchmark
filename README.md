@@ -293,6 +293,9 @@ Think a better prompt would beat Persado? Copy `TEMPLATE` from `prompts.py` into
 a file, edit it, and pass `--llm-prompt my_prompt.txt`. Each scorer is run five
 times by default (`--runs`), which is what the ranking-stability number measures;
 for the paste flow, repeat in fresh chats and pass the reply files comma separated.
+Each model samples at its provider's default temperature; `--llm-temperature 0`
+sends one with every request, for models that accept it (Claude Opus 5.5 does
+not).
 
 ## Compare with your own model
 

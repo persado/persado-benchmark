@@ -4,6 +4,17 @@ Each version's changes, newest first. Versions follow
 [semantic versioning](https://semver.org): while the version is 0.x, the
 middle number goes up for any change in what a run does or reports.
 
+## 0.9.0
+
+- `--llm-temperature T` sends a sampling temperature with every `llm:`
+  request, and the report's data line says so ("LLM temperature 0"). No
+  temperature was ever sent, so each model sampled at its provider's default
+  (1.0 for OpenAI's and Anthropic's chat completions), and the report did not
+  say. Without the flag that is still what happens: some models refuse the
+  parameter outright (Claude Opus 5.5 answers that it is deprecated), so it is
+  sent only when asked for. Replies cached without a temperature, or with
+  another, are not reused for a run that sets one.
+
 ## 0.8.1
 
 - `llm:openai:<model>` goes to `OPENAI_BASE_URL` when it is set, as OpenAI's
