@@ -1,15 +1,144 @@
-Campaign,Marketing message,Unique clicks,Delivered,Run 1,Run 2,Run 3,Run 4,Run 5
-Account servicing,Your February statement is ready,790,17000,45,45,45,45,45
-Account servicing,Your overdraft terms are changing on 1 October,676,16400,43,43,43,43,43
-Acquisition & switching,Last chance to claim your £175 switching offer,714,19000,34,34,34,34,34
-Acquisition & switching,You could save £200 a year by switching,560,18600,31,31,31,31,31
-Acquisition & switching,Unlock better rates on your next mortgage,439,18200,22,22,22,22,22
-Savings rates,Don't miss out — 4.5% AER on your savings ends Friday,605,21000,28,28,28,28,28
-Savings rates,Open a savings account in under 3 minutes,512,20400,28,28,28,28,28
-Savings rates,Ready to make your savings work harder?,392,20000,16,16,16,16,16
-Money tools & security,"Check your credit score for free, in seconds",804,28000,37,37,37,37,37
-Money tools & security,We've made it easier to track your spending,1001,29000,32,32,32,32,32
-Money tools & security,Take two minutes to review your security settings,842,27000,32,32,32,32,32
-Money tools & security,Here's what your money did this month,486,26000,18,18,18,18,18
-Card upgrade,Your card is due for an upgrade,434,18000,41,41,41,41,41
-Card upgrade,Time to move up to our premium card,428,18000,39,39,39,39,39
+Campaign,Marketing message,Unique clicks,Delivered,Run 1,Run 2,Run 3,Run 4,Run 5,Opus 5.5 Run 1,Opus 5.5 Run 2,Opus 5.5 Run 3,Opus 5.5 Run 4,Opus 5.5 Run 5,Astra 6.2 Run 1,Astra 6.2 Run 2,Astra 6.2 Run 3,Astra 6.2 Run 4,Astra 6.2 Run 5
+Account servicing,Your July statement is ready,969,31000,60,60,60,60,60,60,59,60,60,59,39,39,41,40,41
+Account servicing,Your overdraft terms are changing on 1 March,427,14000,41,41,41,41,41,54,57,55,55,56,48,49,49,49,47
+Switching,Last chance to claim your £175 switching offer,607,21000,79,79,79,79,79,49,48,49,50,49,54,55,55,55,55
+Switching,You could save £200 a year by switching,460,21000,62,62,62,62,62,47,46,46,47,46,44,43,43,41,42
+Savings rates,Don't miss out — 4.5% AER on your savings ends Friday,678,21000,83,83,83,83,83,53,55,53,55,53,45,46,45,43,44
+Savings rates,Open a savings account in under 3 minutes,837,31000,48,48,48,48,48,44,45,44,46,45,55,56,54,55,54
+Savings rates,Ready to make your savings work harder?,358,21000,33,33,33,33,33,38,38,38,38,38,42,41,40,40,39
+Mortgages,Unlock better rates on your next mortgage,684,17000,31,31,31,31,31,45,45,46,46,46,50,51,50,49,50
+Mortgages,Your fixed rate ends in 90 days — here's what to do,444,14000,15,15,15,15,15,38,39,38,38,39,37,38,37,38,41
+Credit score,"Check your credit score for free, in seconds",1418,31000,58,58,58,58,58,39,42,38,41,42,45,43,46,46,44
+Credit score,Your credit score just moved — see why,577,17000,20,20,20,20,20,46,46,46,46,46,38,39,41,39,39
+Credit score,What's really in your credit report?,396,14000,10,10,10,10,10,28,29,29,28,29,50,48,50,50,48
+Security,Take two minutes to review your security settings,459,26000,79,79,79,79,79,49,48,48,49,48,32,33,33,32,32
+Security,We've added a new way to keep your account safe,452,26000,66,66,66,66,66,24,24,23,24,23,44,44,44,43,44
+Card upgrade,Your card is due for an upgrade,1242,21000,50,50,50,50,50,45,45,45,45,45,49,49,50,49,50
+Card upgrade,Time to move up to our premium card,1072,26000,42,42,42,42,42,46,44,46,44,46,44,43,42,45,42
+Spending tools,We've made it easier to track your spending,1789,31000,74,74,74,74,74,44,46,44,44,46,37,39,38,37,37
+Spending tools,Here's what your money did this month,570,14000,38,38,38,38,38,55,55,54,54,56,49,50,48,50,50
+Travel,Travelling soon? Sort your card before you fly,1455,31000,63,63,63,63,63,44,45,44,43,45,52,52,53,51,50
+Travel,No fees abroad on your next trip,706,17000,26,26,26,26,26,43,41,41,40,41,42,42,41,43,43
+Pensions,Your pension could be working harder,809,21000,82,82,82,82,82,47,47,47,47,47,46,44,45,46,46
+Pensions,Find a lost pension in under 5 minutes,1235,26000,72,72,72,72,72,53,53,53,53,53,50,50,48,49,50
+ISAs,Use your ISA allowance before April,491,26000,66,66,66,66,66,44,45,44,44,44,45,44,44,43,44
+ISAs,Your tax-free allowance is still unused,239,17000,53,53,53,53,53,37,37,37,38,36,50,52,51,54,50
+ISAs,Open an ISA in minutes,211,26000,49,49,49,49,49,28,28,28,28,28,40,38,42,39,39
+Loans,A personal loan with no early repayment fee,978,26000,30,30,30,30,30,52,52,52,52,52,53,52,52,52,53
+Loans,See your rate without affecting your score,767,21000,22,22,22,22,22,30,30,32,31,31,53,53,53,54,53
+Mobile app,"The new app is here — faster, clearer, yours",657,14000,82,82,82,82,82,47,47,47,47,47,51,51,49,50,51
+Mobile app,"Everything you asked for, now in the app",1055,31000,63,63,63,63,63,38,37,36,37,37,43,41,40,42,41
+Fraud alerts,We stopped a suspicious payment on your account,903,21000,76,76,76,76,76,42,41,40,42,42,45,45,45,43,43
+Fraud alerts,How we spot fraud before you do,698,21000,53,53,53,53,53,47,48,48,46,48,56,57,57,58,57
+Cashback,Earn cashback at 200 shops you already use,871,31000,55,55,55,55,55,48,48,47,48,47,47,45,46,48,47
+Cashback,Your cashback is waiting to be claimed,516,21000,44,44,44,44,44,40,38,39,38,38,51,51,51,52,52
+Direct debits,Three direct debits you may have forgotten,710,31000,68,68,68,68,68,50,50,50,50,50,40,40,40,40,40
+Direct debits,We found subscriptions you might not want,659,21000,38,38,38,38,38,50,51,50,49,50,51,51,51,51,51
+Joint accounts,"Open a joint account together, today",797,21000,87,87,87,87,87,42,42,42,42,42,51,51,52,52,51
+Joint accounts,"Shared money, separate spending — both covered",475,17000,73,73,73,73,73,42,42,41,42,40,47,48,47,48,49
+Student banking,"The student account with a £2,000 interest-free overdraft",1390,31000,61,61,61,61,61,47,47,47,47,47,51,53,50,49,50
+Student banking,Starting university? Start here,1133,26000,61,61,61,61,61,39,40,41,41,39,47,45,46,46,46
+Business,Banking built for the self-employed,271,17000,74,74,74,74,74,59,59,59,59,58,43,44,44,43,45
+Business,"Invoice, get paid, keep going",532,26000,22,22,22,22,22,49,53,51,51,52,47,49,49,48,48
+Rewards,Your rewards balance is about to expire,1174,26000,67,67,67,67,67,48,48,48,48,48,49,49,49,48,47
+Rewards,Pick your reward for this month,693,17000,18,18,18,18,18,48,48,49,49,50,49,48,48,49,48
+Bill reminders,Never miss a bill again,442,26000,63,63,63,63,63,55,55,55,55,55,43,43,44,44,44
+Bill reminders,Your energy bill is due on Thursday,345,21000,63,63,63,63,63,48,49,49,48,47,51,50,52,52,51
+Rate change,Your interest rate is changing on 1 April,596,14000,49,49,49,49,49,50,50,50,50,50,59,61,60,61,60
+Rate change,What the base rate move means for you,1183,21000,31,31,31,31,31,48,49,50,50,49,55,54,54,55,54
+Digital wallet,Add your card to your phone in 30 seconds,930,31000,67,67,67,67,67,49,48,49,50,49,47,48,47,46,45
+Digital wallet,Pay with your watch — here's how,544,21000,56,56,56,56,56,49,49,49,49,50,25,27,26,25,24
+Overdraft,A £50 buffer before any overdraft charge,869,21000,77,77,77,77,77,51,50,50,49,51,48,49,49,49,49
+Overdraft,Understand your overdraft in plain English,831,21000,77,77,77,77,77,44,44,44,44,44,54,54,56,52,53
+Branch,Your nearest branch is moving,842,26000,74,74,74,74,74,46,46,47,47,47,44,42,41,44,44
+Branch,Book a 20-minute appointment online,1133,26000,59,59,59,59,59,36,36,36,36,36,37,34,34,36,35
+Statements,Go paperless and plant a tree,678,14000,47,47,47,47,47,44,44,43,44,42,41,38,38,40,39
+Statements,Your annual summary is ready to download,904,21000,43,43,43,43,43,45,44,44,44,43,17,16,17,15,16
+Insurance,Home cover that moves with you,258,14000,71,71,71,71,71,47,49,46,48,48,49,49,49,48,48
+Insurance,Add travel cover in two taps,206,14000,30,30,30,30,30,38,38,38,38,38,54,56,55,56,54
+Investments,Start investing from £25 a month,678,31000,62,62,62,62,62,50,50,49,51,50,42,45,43,43,43
+Investments,See how your fund did this year,656,31000,56,56,56,56,56,50,49,50,51,50,53,53,54,54,53
+Payments,Send money abroad with no hidden fee,346,14000,64,64,64,64,64,35,35,35,35,35,51,50,49,50,51
+Payments,Split a bill in seconds,547,31000,48,48,48,48,48,46,45,46,47,47,37,36,37,38,37
+Account upgrade,A current account with more in it,956,17000,70,70,70,70,70,28,26,27,26,28,46,47,46,46,46
+Account upgrade,Three reasons to upgrade today,816,21000,24,24,24,24,24,52,52,52,52,52,41,40,38,39,40
+Green banking,Track the carbon in your spending,731,21000,79,79,79,79,79,51,52,51,50,51,52,51,52,52,52
+Green banking,A savings account that funds clean energy,889,26000,64,64,64,64,64,45,45,46,45,46,40,39,40,40,40
+Support,Talk to a person in under two minutes,558,21000,77,77,77,77,77,51,55,54,51,53,52,54,52,53,53
+Support,"Everyday money questions, answered",533,26000,35,35,35,35,35,54,53,53,53,53,41,41,42,42,40
+Standing orders,Move money on the day that suits you,726,21000,77,77,77,77,77,39,40,40,40,39,51,52,52,52,53
+Standing orders,Set a standing order without leaving the app,1032,21000,72,72,72,72,72,51,51,51,51,51,40,41,40,41,38
+Account opening,Open an account before your coffee goes cold,681,17000,31,31,31,31,31,51,52,51,53,53,43,43,42,43,44
+Account opening,"Five minutes, one photo, no paperwork",744,26000,14,14,14,14,14,41,40,41,41,40,47,46,47,47,49
+Switching reminder,You started a switch — finish it in two taps,393,14000,79,79,79,79,79,54,54,53,55,55,52,53,54,52,53
+Switching reminder,Your switch is half done,619,17000,70,70,70,70,70,51,49,49,49,51,45,47,45,47,46
+Card controls,Freeze your card the moment you lose it,1341,31000,44,44,44,44,44,53,55,53,54,53,49,50,48,47,48
+Card controls,Turn contactless off for a week,523,17000,38,38,38,38,38,56,54,56,55,56,38,38,39,39,39
+Round-ups,Round up your spending into savings,717,26000,60,60,60,60,60,41,41,41,41,41,47,48,47,48,48
+Round-ups,Small change adds up faster than you think,573,26000,44,44,44,44,44,36,35,36,36,36,42,42,42,42,41
+Credit limit,You're eligible for a higher limit,1137,31000,58,58,58,58,58,41,41,41,41,41,55,58,56,56,57
+Credit limit,"Raise your limit, or keep it where it is",1604,31000,57,57,57,57,57,50,50,50,50,50,56,54,54,53,54
+Balance alerts,Know before your balance runs low,1094,26000,80,80,80,80,80,47,50,48,47,48,47,49,48,46,46
+Balance alerts,A nudge the day before payday,896,26000,28,28,28,28,28,39,39,37,39,38,41,41,40,40,39
+Family accounts,An account your teenager can't overdraw,369,17000,56,56,56,56,56,52,53,52,52,52,29,30,29,29,28
+Family accounts,Pocket money that teaches budgeting,400,26000,55,55,55,55,55,42,42,41,42,40,44,42,41,41,41
+Mortgage overpay,Overpay by £50 and shorten your term,928,21000,80,80,80,80,80,44,44,44,44,44,47,47,47,48,44
+Mortgage overpay,What one extra payment a year does,958,26000,36,36,36,36,36,35,35,35,35,35,56,54,56,54,57
+Remortgage,Lock a rate six months early,1063,21000,39,39,39,39,39,41,41,41,41,41,50,50,47,48,50
+Remortgage,Your options when the fixed period ends,709,17000,32,32,32,32,32,46,47,43,44,46,49,50,52,51,51
+Savings goals,"Name a goal, watch it fill",562,14000,65,65,65,65,65,50,50,50,50,50,43,42,45,44,43
+Savings goals,Split your savings into separate pots,1096,31000,20,20,20,20,20,47,46,47,46,45,50,48,48,48,50
+Regular saver,"Save the same amount every month, automatically",369,21000,55,55,55,55,55,50,50,50,50,50,44,44,45,43,42
+Regular saver,The account that rewards a habit,242,17000,12,12,12,12,12,40,41,41,39,40,36,35,35,37,35
+Fixed bonds,Lock your savings away for a better rate,1223,31000,34,34,34,34,34,52,50,52,51,52,52,52,53,53,53
+Fixed bonds,"One year, two years, or five",544,17000,16,16,16,16,16,43,42,44,43,42,51,53,52,53,51
+Junior ISA,Start a tax-free pot for your child,987,31000,80,80,80,80,80,47,47,49,47,47,47,47,47,48,48
+Junior ISA,Eighteen years of compounding starts today,577,21000,69,69,69,69,69,55,54,55,54,54,53,51,53,53,53
+Pension top-up,Add to your pension before the tax year ends,680,17000,86,86,86,86,86,50,49,49,48,48,52,50,52,52,52
+Pension top-up,The top-up the taxman helps with,973,31000,85,85,85,85,85,40,37,39,39,39,52,51,52,51,52
+Retirement planning,See what your pension buys at 67,608,31000,63,63,63,63,63,45,46,47,46,44,39,36,38,38,37
+Retirement planning,Three decisions worth making at 50,568,21000,46,46,46,46,46,38,38,37,37,37,51,52,51,52,51
+Life cover,Cover that costs less than a coffee a week,778,14000,87,87,87,87,87,42,42,44,43,41,50,48,48,48,50
+Life cover,What your family would actually need,1032,26000,72,72,72,72,72,48,48,49,48,48,49,51,49,52,50
+Home insurance,Insure the contents you forgot you owned,1287,31000,68,68,68,68,68,43,43,43,44,43,50,47,50,50,48
+Home insurance,"One policy, both the building and what's in it",831,21000,56,56,56,56,56,50,50,50,50,50,50,51,50,51,48
+Travel insurance,Cover for the trip you've already booked,984,31000,47,47,47,47,47,49,49,50,48,50,41,44,43,42,44
+Travel insurance,Annual cover costs less than two single trips,395,17000,13,13,13,13,13,42,42,42,42,42,31,33,32,31,31
+Currency,Hold eleven currencies in one account,668,31000,39,39,39,39,39,43,43,43,43,43,56,54,53,54,53
+Currency,The rate you see is the rate you get,274,17000,37,37,37,37,37,57,56,57,55,57,40,42,42,41,41
+International,Send money abroad before the weekend rate moves,839,21000,79,79,79,79,79,54,54,54,54,54,57,58,59,57,57
+International,Transfers that land the same day,612,21000,55,55,55,55,55,48,48,48,47,47,66,64,65,63,65
+Business account,A business account open by tomorrow morning,1302,26000,65,65,65,65,65,50,51,51,52,51,51,51,51,49,50
+Business account,Separate your business money from your own,729,17000,23,23,23,23,23,50,53,52,50,52,41,42,42,40,42
+Invoicing,Send an invoice from your phone,989,26000,84,84,84,84,84,51,51,50,52,52,58,58,60,58,58
+Invoicing,Chase a late payment in one tap,1183,26000,67,67,67,67,67,56,56,58,57,58,49,47,47,49,49
+Merchant services,Take card payments from day one,1237,26000,87,87,87,87,87,55,54,53,52,54,33,32,32,32,31
+Merchant services,A reader that fits in your apron,929,26000,36,36,36,36,36,50,51,50,48,50,38,39,40,40,39
+Loan top-up,Add to your existing loan without starting again,756,17000,72,72,72,72,72,52,52,51,51,51,47,49,49,49,48
+Loan top-up,"Your rate, already approved",497,14000,28,28,28,28,28,41,42,40,41,41,38,39,38,40,38
+Debt consolidation,One payment instead of four,216,17000,33,33,33,33,33,44,44,43,44,43,52,51,51,51,52
+Debt consolidation,See what consolidating would actually save,225,14000,30,30,30,30,30,51,51,51,51,51,52,52,51,52,51
+Balance transfer,Move your balance and pay no interest until next year,768,17000,43,43,43,43,43,48,50,48,49,50,43,45,45,44,43
+Balance transfer,"A year to clear it, with nothing added",537,14000,24,24,24,24,24,39,40,40,40,40,52,50,52,52,52
+Credit builder,Build a credit history from scratch,1089,31000,80,80,80,80,80,40,40,40,40,39,38,38,37,38,38
+Credit builder,Six months to a better score,636,26000,73,73,73,73,73,49,49,49,49,49,45,46,44,44,45
+Score alerts,We'll tell you the day your score moves,628,14000,66,66,66,66,66,48,46,47,47,47,49,50,50,49,50
+Score alerts,What changed on your report this month,855,26000,54,54,54,54,54,43,42,43,43,43,42,42,41,41,41
+Open banking,See every account in one place,1209,31000,46,46,46,46,46,37,36,36,38,36,44,45,43,44,44
+Open banking,Bring your other banks into this app,931,17000,42,42,42,42,42,49,48,46,46,47,39,39,38,38,38
+Spending categories,Where your money actually went last month,667,21000,55,55,55,55,55,46,44,45,45,45,32,31,33,30,31
+Spending categories,"Groceries, travel, everything else",790,31000,48,48,48,48,48,40,41,41,41,41,36,39,37,37,37
+Subscriptions,Four subscriptions you haven't used since spring,1534,31000,87,87,87,87,87,31,32,30,30,31,47,47,48,48,46
+Subscriptions,Cancel what you've stopped watching,689,17000,34,34,34,34,34,40,40,40,40,40,34,36,35,36,34
+Savings sweep,"Move what's left over on payday, automatically",536,17000,64,64,64,64,64,43,43,43,42,43,52,50,53,53,52
+Savings sweep,Sweep your spare balance into savings,373,17000,34,34,34,34,34,52,52,52,52,52,40,40,41,40,40
+Paperless,Swap paper statements for the app,622,14000,33,33,33,33,33,46,46,46,46,46,37,35,37,37,37
+Paperless,"Every statement, searchable, from 2019",806,21000,16,16,16,16,16,56,57,57,57,57,45,44,45,46,47
+Security check,A two-minute check on who can see your account,623,26000,82,82,82,82,82,53,53,53,53,53,51,48,50,48,50
+Security check,Review the devices signed in to your account,270,14000,65,65,65,65,65,46,46,46,46,46,41,42,39,40,42
+Scam awareness,The three messages we will never send you,867,21000,37,37,37,37,37,49,49,48,50,49,49,49,50,47,50
+Scam awareness,How to check a call is really from us,570,14000,28,28,28,28,28,49,48,49,49,49,37,37,37,39,37
+Branch appointment,Book twenty minutes with someone who can help,1058,31000,83,83,83,83,83,41,41,41,41,41,45,44,43,43,43
+Branch appointment,Saturday appointments are now open,409,14000,31,31,31,31,31,49,49,51,50,49,51,51,50,52,52
+App update,The update that makes payments one tap,356,21000,54,54,54,54,54,38,38,39,38,37,46,44,45,44,45
+App update,What's new in this month's release,265,21000,37,37,37,37,37,48,49,48,49,48,58,56,54,53,56

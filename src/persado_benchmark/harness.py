@@ -141,25 +141,30 @@ def evaluate(variant_ids: Dict[str, List[str]], outcomes: Dict[str, Dict[str, Ou
     scorers = list(preds)
     skipped = {"no outcome for a predicted experiment": 0,
                "variants differ from the ones predicted": 0,
-               "a scorer returned no prediction": 0}
+               "no scorer returned a prediction": 0}
     common = []
     for eid, vids in variant_ids.items():
         if eid not in outcomes:
             skipped["no outcome for a predicted experiment"] += 1
         elif set(vids) != set(outcomes[eid]):
             skipped["variants differ from the ones predicted"] += 1
-        elif any(eid not in preds[s] for s in scorers):
-            skipped["a scorer returned no prediction"] += 1
+        elif all(eid not in preds[s] for s in scorers):
+            skipped["no scorer returned a prediction"] += 1
         else:
             common.append(eid)
 
+    # A scorer that failed on a test is not judged on it, as the workbook
+    # leaves a model's blank cells out of that model's figures only. Dropping
+    # the test for every scorer instead let one scorer's failures decide the
+    # campaigns the others are marked on.
     recs = {s: [] for s in scorers}
     for eid in common:
         outs = [outcomes[eid][v] for v in variant_ids[eid]]
         rates = [o.rate for o in outs]
         counts = [(o.successes, o.trials) if o.trials else None for o in outs]
         for s in scorers:
-            recs[s].append(metrics.score_experiment(rates, preds[s][eid], counts, k, alpha))
+            recs[s].append(metrics.score_experiment(rates, preds[s].get(eid, []),
+                                                    counts, k, alpha))
 
     first = recs[scorers[0]]
     return {

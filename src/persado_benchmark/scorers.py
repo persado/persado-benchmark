@@ -14,7 +14,8 @@ Specs accepted on the command line:
     llm:<provider>:<model>      a named provider with its own key: openai (OPENAI_API_KEY),
                                 anthropic (ANTHROPIC_API_KEY)
     reply:<file>                replies pasted back from a chat assistant (see `prompt`)
-    workbook                    scores in a Persado workbook that came back scored
+    workbook[:<model>]          scores in a model-evaluation workbook that came back
+                                scored: Persado's runs, or the named model's
     length | random             trivial baselines
 """
 from __future__ import annotations
@@ -38,7 +39,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from . import prompts
-from .data import BlindExperiment, Dataset, norm
+from .data import BlindExperiment, Dataset, norm, run_column
 
 
 class ScorerError(Exception):
@@ -577,6 +578,15 @@ class CommandScorer(Scorer):
 #: OpenAI SDK reads it, so a key issued by a gateway that speaks OpenAI's
 #: format goes to that gateway. ANTHROPIC_BASE_URL is not read: it names
 #: Anthropic's own API, not the OpenAI-format endpoint used here.
+#: What ``--baseline default`` runs: the two LLMs the model-evaluation
+#: workbook compares Persado with, named as its Opus and Astra blocks are, so
+#: their runs land in those blocks. Any other LLM is named the usual way,
+#: NAME=llm:<provider>:<model>, and takes the next free block.
+DEFAULT_BASELINES = [
+    ("Opus 5.5", "llm:anthropic:claude-opus-5-5"),
+    ("Astra 6.2", "llm:openai:gpt-6-2-astra"),
+]
+
 LLM_PROVIDERS = {
     "openai": ("https://api.openai.com/v1", "OPENAI_API_KEY", "OPENAI_BASE_URL"),
     "anthropic": ("https://api.anthropic.com/v1", "ANTHROPIC_API_KEY", None),
@@ -673,28 +683,67 @@ class ReplyScorer(Scorer):
 
 
 class WorkbookScorer(Scorer):
-    """workbook - scores already in the 'Run 1'..'Run 5' columns of Persado's workbook."""
+    """workbook[:<model>] - scores already in a model-evaluation workbook's run columns.
+
+    ``workbook`` reads the first model's "Run 1".."Run 5" (Persado's, in the
+    workbook); ``workbook:Opus 5.5`` reads "Opus 5.5 Run 1".."Opus 5.5 Run 5".
+    A CSV with those headers reads the same way.
+
+    A blank cell is passed on as a blank, not filled in: the workbook skips a
+    run that left a message unscored, and a scorer that copied Run 1 into it
+    would weigh Run 1 twice and count a run that never happened as agreeing.
+    """
     name = "Persado"
     repeat = True
 
-    def __init__(self, dataset: Dataset):
+    def __init__(self, dataset: Dataset, model: Optional[str] = None):
         self.rows = dataset.rows
-        if not any("Run 1" in r for r in list(self.rows.values())[:1]):
+        first = workbook_models(dataset, scored_only=False)
+        if not first:
             raise ScorerError("workbook: the file has no 'Run 1' column. This scorer reads "
                               "a model-evaluation workbook that came back scored.")
+        self.first = first[0]
+        self.model = (model or self.first).strip()
+        if self.model not in first:
+            raise ScorerError(f"workbook:{self.model}: no '{self.model} Run 1' column. "
+                              f"Models in this file: {', '.join(first)}.")
+        self.name = self.model
 
     def score(self, exp, run=0):
+        col = run_column(self.model, self.first, run + 1)
         out = []
         for v in exp.variants:
-            row = self.rows[(exp.id, v.id)]
-            value = row.get(f"Run {run + 1}")
-            if value in (None, ""):
-                value = row.get("Run 1")
+            value = self.rows[(exp.id, v.id)].get(col)
+            if value is None or (isinstance(value, str) and not value.strip()):
+                out.append(None)
+                continue
             try:
                 out.append(float(value))
             except (TypeError, ValueError):
-                raise ScorerError(f"workbook: no score for a message of '{exp.id}'")
+                raise ScorerError(f"workbook: '{value}' in {col} of '{exp.id}' is not a score")
         return out
+
+
+def workbook_models(dataset: Dataset, scored_only: bool = True) -> List[str]:
+    """The models whose run columns a file carries, in order: the first is the
+    one in plain "Run 1".."Run 5" (Persado, unless the workbook names it
+    otherwise), then each "<name> Run 1". With ``scored_only``, only those
+    with at least one score."""
+    rows = list(dataset.rows.values())
+    if not rows:
+        return []
+    headers = list(rows[0])
+    named = rows[0].get("__models") or ["Persado"]
+    models = ([named[0]] if "Run 1" in headers else []) + [
+        m.group(1) for h in headers
+        for m in [re.match(r"^(.*\S) Run 1$", str(h))] if m and h != "Run 1"]
+    if not models or not scored_only:
+        return models
+
+    def scored(model):
+        cols = [run_column(model, models[0], i) for i in range(1, 6)]
+        return any(r.get(c) not in (None, "") for r in rows for c in cols)
+    return [m for m in models if scored(m)]
 
 
 # ------------------------------------------------------------------------ caching
@@ -764,7 +813,7 @@ def build(spec: str, dataset: Dataset, name: Optional[str] = None,
     elif kind == "reply" and arg:
         s = ReplyScorer(arg, name or "LLM")
     elif kind == "workbook":
-        s = WorkbookScorer(dataset)
+        s = WorkbookScorer(dataset, arg or None)
     else:
         raise ScorerError(f"Unknown scorer spec '{spec}'. See `persado-benchmark run --help`.")
     if name:

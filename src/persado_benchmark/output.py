@@ -14,9 +14,13 @@ message, a missing result) or a test the scorer failed on. Its cell stays
 empty (``null`` in JSON). An empty cell is not a zero, and writing one would
 rank a message nobody scored.
 
-The model-evaluation workbook is filled in rather than given a column: the
-scorer named Persado goes into its Run 1..Run 5 columns, so the workbook's own
-formulas compute the headline. Any other scorer goes on a sheet of its own.
+The model-evaluation workbook is filled in rather than given a column: each
+scorer's runs go into a model block's Run 1..Run 5 columns, so the workbook's
+own formulas compute the headline. The scorer under test fills the first block
+(Persado's), the baselines the next ones in order (`--baseline default` the
+Opus and Astra blocks it is named after), and a block filled by a scorer of
+another name is renamed after it. A scorer with no block left goes on a sheet
+of its own.
 
 The copy is written after the predictions are locked and is not part of the
 lock: ``predictions.jsonl`` stays the record of what was predicted.
@@ -30,9 +34,8 @@ import re
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from .data import Dataset, csv_dialect, is_workbook, json_records, xlsx_sheet
+from .data import Dataset, csv_dialect, json_records, workbook_layout, xlsx_sheet
 
-RUN_COLUMNS = range(16, 21)       # P..T: the workbook's Run 1..Run 5
 OTHER_SHEET = "Other scorers"
 
 
@@ -57,8 +60,13 @@ def _runs_by_message(ds: Dataset, preds: dict) -> Dict[str, Dict[Tuple[str, str]
     return out
 
 
+def _mean(runs: list):
+    got = [x for x in runs if x is not None]
+    return _value(sum(got) / len(got)) if got else None
+
+
 def _scores(ds: Dataset, preds: dict) -> Dict[str, Dict[Tuple[str, str], object]]:
-    return {s: {k: _value(sum(r) / len(r)) for k, r in m.items()}
+    return {s: {k: _mean(r) for k, r in m.items()}
             for s, m in _runs_by_message(ds, preds).items()}
 
 
@@ -69,12 +77,16 @@ def scored_name(src: Path) -> str:
     return stem + src.suffix
 
 
-def write_scored(ds: Dataset, preds: dict, out_dir) -> Tuple[Path, str]:
+def write_scored(ds: Dataset, preds: dict, out_dir,
+                 blocks: Optional[List[Optional[str]]] = None) -> Tuple[Path, str]:
     """Write ``<input name>_scored.<ext>`` into ``out_dir``; return its path and
     what it holds.
 
     ``preds`` holds only scorers whose scores are new: a scorer that read its
     scores from this file (``column:``, ``workbook``) has nothing to add.
+    ``blocks`` names the scorer for each model block of a workbook, None where
+    a block is left as it is; without it, the scorer named Persado takes the
+    first block and the others the next ones in order.
     """
     src = ds.path
     suffix = src.suffix.lower()
@@ -82,11 +94,12 @@ def write_scored(ds: Dataset, preds: dict, out_dir) -> Tuple[Path, str]:
     what = ", ".join(column_name(s) for s in preds)
     if suffix in (".xlsx", ".xlsm"):
         lost = _not_carried_over(src)
-        if _xlsx(ds, preds, src, dest):
-            others = [column_name(s) for s in preds if s != "Persado"]
-            what = ("Persado in Run 1..Run 5" if "Persado" in preds else "") + (
-                (" · " if "Persado" in preds else "")
-                + f"{', '.join(others)} on the '{OTHER_SHEET}' sheet" if others else "")
+        filled = _xlsx(ds, preds, src, dest, blocks)
+        if filled is not None:
+            placed, others = filled
+            what = " · ".join([f"{name} in {where}" for name, where in placed]
+                              + ([f"{', '.join(column_name(s) for s in others)} on the "
+                                  f"'{OTHER_SHEET}' sheet"] if others else []))
         if lost:
             what += f". Not carried over: {lost}; the original file still has them"
     elif suffix in (".jsonl", ".ndjson"):
@@ -213,14 +226,15 @@ def _not_carried_over(src: Path) -> str:
     return " and ".join(found)
 
 
-def _xlsx(ds, preds, src: Path, dest: Path):
+def _xlsx(ds, preds, src: Path, dest: Path, blocks=None):
     import openpyxl
     keep_vba = src.suffix.lower() == ".xlsm"
     wb = openpyxl.load_workbook(src, keep_vba=keep_vba)   # formulas kept, not their values
     ws = wb[xlsx_sheet(wb, ds.sheet, src)]
-    filled = is_workbook(ws)
-    if filled:
-        _fill_workbook(ds, preds, src, wb, ws)
+    lay = workbook_layout(ws)
+    filled = None
+    if lay:
+        filled = _fill_workbook(ds, preds, src, wb, ws, lay, blocks)
     else:
         _append_columns(ds, preds, ws)
     wb.save(dest)
@@ -242,20 +256,51 @@ def _append_columns(ds, preds, ws):
             ws.cell(at, col[name]).value = _cell(scores, ds, at, scorer, suffix)
 
 
-def _fill_workbook(ds, preds, src: Path, wb, ws):
-    """Persado's runs into P..T, where the workbook's formulas read them."""
+def _fill_workbook(ds, preds, src: Path, wb, ws, lay, blocks=None):
+    """Each scorer's runs into its model block, where the workbook's formulas
+    read them. Returns [(scorer, where)] and the scorers left without a block."""
+    models = lay["models"]
+    if blocks is None:
+        blocks = ["Persado" if "Persado" in preds else None] + [None] * (len(models) - 1)
+        for name in [s for s in preds if s not in blocks]:
+            free = next((j for j in range(1, len(blocks)) if blocks[j] is None), None)
+            if free is None:
+                break
+            blocks[free] = name
+    blocks = [b if b in preds else None for b in (list(blocks) + [None] * len(models))]
     runs = _runs_by_message(ds, preds)
-    persado = "Persado" if "Persado" in runs else None
-    if persado:
+    placed = []
+    for j, (model, c0) in enumerate(zip(models, lay["runs"])):
+        name = blocks[j]
+        if name is None:
+            continue
         for at in ds.locations:
             key = ds.placement.get((at, None))
-            got = runs[persado].get(key) if key else None
-            for i, c in enumerate(RUN_COLUMNS):
+            got = runs[name].get(key) if key else None
+            for i in range(5):
                 # Every run cell is rewritten, so no earlier scoring is left mixed in.
-                ws.cell(at, c).value = _value(got[i]) if got and i < len(got) else None
-    others = [s for s in preds if s != persado]
+                v = got[i] if got and i < len(got) else None
+                ws.cell(at, c0 + i).value = None if v is None else _value(v)
+        if name != model:
+            _rename(ws, lay, model, name)
+        placed.append((name, f"the {model} block" if name == model
+                       else f"the block that was {model}'s"))
+    others = [s for s in preds if s not in blocks[:len(models)]]
     if others:
         _other_scorers(ds, preds, src, wb, others)
+    return placed, others
+
+
+def _rename(ws, lay, old: str, new: str):
+    """A block's name, wherever the sheet prints it: the headline's column
+    label, the table titles above it and its column headers. Only those rows,
+    so prose elsewhere is never rewritten."""
+    h = lay["header"]
+    for r in (6, h - 1, h):
+        for cell in ws[r]:
+            v = cell.value
+            if isinstance(v, str) and not v.startswith("=") and old in v:
+                cell.value = v.replace(old, new)
 
 
 def _other_scorers(ds, preds, src: Path, wb, scorers: List[str]):

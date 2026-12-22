@@ -4,6 +4,50 @@ Each version's changes, newest first. Versions follow
 [semantic versioning](https://semver.org): while the version is 0.x, the
 middle number goes up for any change in what a run does or reports.
 
+## 0.10.0
+
+The headline follows the model-evaluation workbook as it now stands: three
+models side by side (Persado, Opus 5.5, Astra 6.2), five rows each.
+
+- **New headline rows.** Calls the winner is joined by the same figure on
+  tests whose score gap (the points between the model's two best scores,
+  averaged over runs) is over 20 and over 35, each reading *too few* below
+  5 tests; by *Disagreed with itself on the winner* (tests whose runs did not
+  all pick the same message); and by *Same message, different score*
+  (messages not scored identically by every run). The headline was calls the
+  winner, the pooled rank correlation and ranking stability. Ranking
+  stability is gone: it failed a test whose lower ranks moved even when every
+  run picked the same winner. The rank correlation is now a detail metric:
+  on two-message tests it is 2 × the hit rate − 1 and says nothing more.
+- **Every run is marked on its own pick.** A run that scores k messages level
+  at the top earns 1/k when one of them won. A test is judged on the results
+  alone: a scorer that tied its top used to be excused from the test, so a
+  scorer that could not separate the messages chose the tests it was marked
+  on. The demo's shortest-wins baseline moves from 25.0% of 28 tests to
+  25.9% of 29.
+- **Missing scores follow the workbook.** A run that left a message unscored
+  is skipped for that test rather than marked wrong; a scorer that scored
+  fewer than two of a test's messages, or failed on it, is not judged on that
+  test, and the report says so beside its count. A test one scorer failed on
+  used to be dropped for every scorer, so one scorer's failures decided what
+  the others were marked on.
+- **The workbook's new layout is read and filled.** Headers on row 14, runs
+  in S–W, AE–AI and AQ–AU, "Enter messages" one row higher. `--scorer
+  workbook` reads all three models (`workbook:<name>` reads one), and a blank
+  run cell stays blank: it used to be filled with Run 1, which weighed Run 1
+  twice. On write-back the scorer under test fills Persado's block and the
+  baselines the next ones, each block renamed after the model that filled
+  it; only Persado's block was filled before. The earlier layout (row 13,
+  P–T) is still read.
+- **`--baseline default`** runs the workbook's two LLMs, Opus 5.5
+  (`llm:anthropic:claude-opus-5-5`) and Astra 6.2
+  (`llm:openai:gpt-6-2-astra`), into its Opus and Astra blocks.
+- The report flags a scorer whose scores are not on Persado's 0–100 scale,
+  where the 20- and 35-point lines mean something else.
+- `examples/worked_example.csv` carries the Opus and Astra runs, and the
+  parity test holds the harness to the values Excel computed for all three
+  models, and to the cases the missing-score rules exist for.
+
 ## 0.9.0
 
 - `--llm-temperature T` sends a sampling temperature with every `llm:`

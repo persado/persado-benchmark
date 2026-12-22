@@ -254,7 +254,7 @@ class Spreadsheets(unittest.TestCase):
         code, err = cli("predict", str(src), "--scorer", standin(), "--account", "Acme",
                         "--baseline", "length", "--out", str(out))
         self.assertEqual(code, 0, err)
-        self.assertIn("Persado in Run 1..Run 5", err)
+        self.assertIn("Persado in the Persado block", err)
         wb = self.openpyxl.load_workbook(scored(out))
         sr = wb["Score vs Response"]
         self.assertEqual([sr.cell(14, c).value for c in range(16, 21)], [3] * 5)
@@ -267,6 +267,86 @@ class Spreadsheets(unittest.TestCase):
         self.assertEqual(other[0], ("Campaign", "Marketing message", "shortest_wins_score"))
         self.assertEqual(other[1:], [("T1", "one", -3), ("T1", "three", -5),
                                      ("T2", "alone", None)])
+
+    def template(self, rows):
+        """The workbook in docs/, its "Enter messages" filled as a client would:
+        the messages there from row 14, the results on "Score vs Response",
+        one row lower, from row 15."""
+        wb = self.openpyxl.load_workbook(ROOT / "docs" / "persado_prove_final.xlsx")
+        em, sv = wb["Enter messages"], wb["Score vs Response"]
+        em["B1"] = "Acme"
+        for i, (campaign, message, clicks, delivered) in enumerate(rows):
+            em.cell(14 + i, 1, campaign)
+            em.cell(14 + i, 2, message)
+            sv.cell(15 + i, 6, clicks)
+            sv.cell(15 + i, 7, delivered)
+        path = tmpdir() / "prove.xlsx"
+        wb.save(path)
+        return path
+
+    ROWS = [("T1", "one", 10, 1000), ("T1", "three", 30, 1000), ("T2", "fives", 5, 1000),
+            ("T2", "sixsix", 9, 1000)]
+
+    def test_each_scorer_fills_its_own_block_of_the_workbook(self):
+        """The scorer under test takes Persado's block, the baselines the next
+        ones in order, each renamed after the scorer that filled it, and a
+        baseline with no block left goes on a sheet of its own."""
+        src = self.template(self.ROWS)
+        out = tmpdir() / "run"
+        code, err = cli("predict", str(src), "--scorer", standin(), "--account", "Acme",
+                        "--baseline", "length", "--baseline", "random",
+                        "--baseline", "extra=length", "--out", str(out))
+        self.assertEqual(code, 0, err)
+        wb = self.openpyxl.load_workbook(scored(out))
+        sv = wb["Score vs Response"]
+        self.assertEqual([sv.cell(15, c).value for c in range(19, 24)], [3] * 5)      # S..W
+        # a deterministic scorer runs once; the workbook skips the blank runs
+        self.assertEqual([sv.cell(16, c).value for c in range(31, 36)], [-5] + [None] * 4)
+        self.assertTrue(all(isinstance(sv.cell(15, c).value, (int, float))
+                            for c in range(43, 48)))                                  # AQ..AU
+        self.assertEqual((sv["C14"].value, sv["D14"].value, sv["E14"].value),
+                         ("Persado score", "shortest-wins score", "random score"))
+        self.assertEqual(sv["D6"].value, "shortest-wins")
+        self.assertEqual(sv["AE13"].value, "Table 7 · shortest-wins — 5 runs per message")
+        self.assertEqual(sv["AL14"].value, "random's top message")
+        self.assertEqual(sv["C15"].value, '=IFERROR(AVERAGE(S15:W15),"")')
+        other = list(wb["Other scorers"].iter_rows(values_only=True))
+        self.assertEqual(other[0], ("Campaign", "Marketing message", "extra_score"))
+        # Read back, the file names its three models as the blocks now do
+        again = tmpdir() / "again"
+        code, err = cli("predict", str(scored(out)), "--scorer", "workbook", "--account",
+                        "Acme", "--out", str(again))
+        self.assertEqual(code, 0, err)
+        lock = json.loads((again / "lock.json").read_text())
+        self.assertEqual(lock["scorers"], ["Persado", "shortest-wins", "random"])
+
+    def test_baseline_default_fills_the_opus_and_astra_blocks(self):
+        src = self.template(self.ROWS)
+        out = tmpdir() / "run"
+        keys = {"ANTHROPIC_API_KEY": "test", "OPENAI_API_KEY": "test"}
+        with mock.patch.dict(os.environ, keys), \
+                mock.patch("persado_benchmark.scorers.LLMScorer.score",
+                           lambda self, exp, run=0: [float(len(v.text)) for v in exp.variants]):
+            code, err = cli("predict", str(src), "--scorer", standin(), "--account", "Acme",
+                            "--baseline", "default", "--no-cache", "--out", str(out))
+        self.assertEqual(code, 0, err)
+        lock = json.loads((out / "lock.json").read_text())
+        self.assertEqual(lock["scorers"], ["Persado", "Opus 5.5", "Astra 6.2"])
+        sv = self.openpyxl.load_workbook(scored(out))["Score vs Response"]
+        self.assertEqual([sv.cell(15, c).value for c in (19, 31, 43)], [3, 3, 3])
+        self.assertEqual((sv["D14"].value, sv["E14"].value),
+                         ("Opus 5.5 score", "Astra 6.2 score"), "no rename for its own block")
+
+    def test_baseline_default_without_keys_says_what_it_needs(self):
+        src = self.template(self.ROWS)
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY")}
+        with mock.patch.dict(os.environ, env, clear=True):
+            code, err = cli("predict", str(src), "--scorer", standin(), "--account", "Acme",
+                            "--baseline", "default", "--out", str(tmpdir() / "run"))
+        self.assertNotEqual(code, 0)
+        self.assertIn("--baseline default runs Opus 5.5 (llm:anthropic:claude-opus-5-5)", err)
+        self.assertIn("ANTHROPIC_API_KEY", err)
 
     def test_a_filled_workbook_reads_back_to_the_workbooks_own_numbers(self):
         """Fill the worked example's runs through the scored copy, read it back
@@ -289,8 +369,8 @@ class Spreadsheets(unittest.TestCase):
                         "--account", "Example Bank", "--bootstrap", "0", "--out", str(again))
         self.assertEqual(code, 0, err)
         s = json.loads((again / "results.json").read_text())["result"]["scorers"]["Persado"]
-        self.assertAlmostEqual(s["calls_the_winner"]["value"], 2 / 3, places=9)
-        self.assertAlmostEqual(s["rank_correlation"]["value"], 0.612056372482123, places=9)
+        self.assertAlmostEqual(s["calls_the_winner"]["value"], 48 / 60, places=9)
+        self.assertAlmostEqual(s["rank_correlation"]["value"], 0.6521739130434783, places=9)
 
     def test_charts_that_cannot_be_carried_over_are_named(self):
         from openpyxl.chart import BarChart, Reference

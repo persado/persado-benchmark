@@ -98,18 +98,18 @@ Messages scored:     133
 Predictions locked:  2026-11-11T09:08:26+00:00  sha256 6d582bf7fcf8… (before results were read)
 
 HEADLINE (same rules as Persado's model-evaluation workbook)
-                      Calls the winner  Tests judged  Rank correlation
-  simulated-strong  82.8% [68.2, 96.0]            29              0.77
-  simulated-weak    65.5% [47.6, 82.1]            29              0.11
-  shortest-wins     25.0% [10.0, 41.7]            28             -0.22
-  Random baseline                43.0%                            0.00
+                                simulated-strong      simulated-weak       shortest-wins  Random
+  Calls the winner            82.8% [68.2, 96.0]  65.5% [47.6, 82.1]  25.9% [11.1, 42.2]   43.0%
+    score gap over 20 points         too few (0)         too few (0)         too few (0)
+    score gap over 35 points         too few (0)         too few (0)         too few (0)
+  Tests judged                                29                  29                  29
 
   simulated-strong: 29 of 50 tests judged (24 called correctly) · 0 tied · 21 too close to call (p ≥ 0.05)
   Chance of guessing 24 or more of 29 winners: p < 0.001
 
 ALL 50 TESTS, NOTHING FILTERED
-                       Winner accuracy  Pairwise  Top-2  Lift captured
-  simulated-strong  70.0% [56.0, 82.0]     71.8%  94.7%            83%
+                       Winner accuracy  Pairwise  Top-2  Lift captured  Rank correlation
+  simulated-strong  70.0% [56.0, 82.0]     71.8%  94.7%            83%              0.77
   …
 ```
 
@@ -117,7 +117,11 @@ Start with **Calls the winner**: how often the top-scored message was the one
 that won. It counts only tests with a clear winner, which is why fewer tests
 are judged than were scored, and the bracket is its 95% confidence interval.
 Compare it with the **Random baseline**, what guessing would score on the same
-tests. [Metrics](#metrics) explains every number, and
+tests. The two lines under it are the same figure on the tests where the
+model's two best scores were more than 20 and more than 35 points apart, on
+Persado's 0–100 scale; below 5 tests they read *too few*, as in the workbook.
+A scorer run more than once also gets two stability rows, **Disagreed with
+itself on the winner** and **Same message, different score**. [Metrics](#metrics) explains every number, and
 [Reading the result fairly](#reading-the-result-fairly) what a good result
 does and does not show.
 
@@ -152,8 +156,9 @@ examples — the same six A/B tests written four ways.
 | **Wide** — one test per row, `_a` / `_b` / `_c` suffixes | [`wide_counts.csv`](https://github.com/persado/persado-benchmark/blob/main/examples/wide_counts.csv) | [`wide_rate.csv`](https://github.com/persado/persado-benchmark/blob/main/examples/wide_rate.csv) |
 
 A filled-in model-evaluation workbook (`.xlsx`) is a fifth input and reads as
-long + counts; [`worked_example.csv`](https://github.com/persado/persado-benchmark/blob/main/examples/worked_example.csv) is the same
-data as a CSV.
+long + counts, with the runs of all three of its models; [`worked_example.csv`](https://github.com/persado/persado-benchmark/blob/main/examples/worked_example.csv) is the same
+data as a CSV: Persado's runs in `Run 1`–`Run 5`, each LLM's in
+`<name> Run 1`–`<name> Run 5`.
 
 Every one of those runs is in [`examples/results/`](https://github.com/persado/persado-benchmark/tree/main/examples/results), and the
 test suite re-runs each example and compares it with the committed report, so
@@ -249,6 +254,12 @@ persado-benchmark run ab_tests.csv \
   --baseline GPT=llm:openai:<model-name>
 ```
 
+`--baseline default` runs the two LLMs the model-evaluation workbook compares
+Persado with, Opus 5.5 (`llm:anthropic:claude-opus-5-5`) and Astra 6.2
+(`llm:openai:gpt-6-2-astra`), and needs both keys. Run on the workbook, their
+runs fill its Opus and Astra blocks; any other LLM, named as above, fills the
+next free block instead and the block takes its name.
+
 **Without an API key**, paste the prompt into any chat assistant:
 
 ```bash
@@ -291,7 +302,7 @@ Test T720430
 
 Think a better prompt would beat Persado? Copy `TEMPLATE` from `prompts.py` into
 a file, edit it, and pass `--llm-prompt my_prompt.txt`. Each scorer is run five
-times by default (`--runs`), which is what the ranking-stability number measures;
+times by default (`--runs`), which is what the two stability rows measure;
 for the paste flow, repeat in fresh chats and pass the reply files comma separated.
 Each model samples at its provider's default temperature; `--llm-temperature 0`
 sends one with every request, for models that accept it (Claude Opus 5.5 does
@@ -335,7 +346,9 @@ any scale works.
 
 `--scorer` takes the same specs. `--scorer workbook` uses the scores in a
 model-evaluation workbook that Persado has already returned, so the LLM
-comparison can be run on it without API access.
+comparison can be run on it without API access. The workbook's other models
+come along with it, read from their own blocks; `workbook:<name>` reads one
+of them alone. A blank run cell stays blank: the workbook skips that run.
 
 ## How the blind test works
 
@@ -374,7 +387,7 @@ Every original cell is kept as it was, in the same order; the scores are added:
 |---|---|
 | CSV, TSV, JSON, JSONL, a spreadsheet table | a `persado_score` column after the last one, and one for each baseline you ran (`--baseline LLM=…` adds `llm_score`) |
 | a wide file, one test per row | one column per message: `persado_score_a`, `persado_score_b`, … |
-| the model-evaluation workbook | Persado's runs in its Run 1–Run 5 columns, where the workbook's own formulas read them; baselines on a sheet of their own, *Other scorers* |
+| the model-evaluation workbook | each scorer's runs in a model block's Run 1–Run 5 columns, where the workbook's own formulas read them: the scorer under test in Persado's, the baselines in the next blocks (a block filled by another model takes its name), and any beyond the three on a sheet of their own, *Other scorers* |
 
 - A score is the average of a message's runs. Persado's are whole numbers, and
   every run gives the same one.
@@ -400,9 +413,10 @@ predicted, and they are what `evaluate` checks.
 **Headline, identical to the model-evaluation workbook.** Not a claim but a
 test: `tests/workbook_oracle.py` is the spreadsheet's own formulas transcribed
 by hand, and `tests/test_workbook_parity.py` holds the two implementations to
-the same numbers — on the workbook's worked example, and on 400 random datasets
-built to land on the awkward cases (ties in the scores, ties in the results,
-two-message tests, tests nobody can judge).
+the same numbers — on the workbook's worked example, for all three of its
+models and against the values Excel itself computed, and on 400 random
+datasets built to land on the awkward cases (ties in the scores, ties in the
+results, two-message tests, tests nobody can judge, scores left blank).
 
 Where the harness knowingly goes beyond the workbook, it says so in the report:
 a file carrying rates but no clicks and deliveries cannot have the
@@ -411,15 +425,23 @@ records it.
 
 | Metric | Meaning |
 |---|---|
-| Calls the winner | Share of judged tests where the top-scored message had the best result. A test is judged when its best message beat the runner-up in a two-proportion test (`--alpha`, default 0.05) and neither the top score nor the top result is tied |
-| Rank correlation | Spearman: ranks centred within each test, pooled across tests. Two-message tests without a clear winner are left out |
-| Ranking stability | Share of tests ranked identically on every repeat run |
+| Calls the winner | Share of judged tests where the top-scored message had the best result. A test is judged when its best message beat the runner-up in a two-proportion test (`--alpha`, default 0.05), the top result is not tied, and the model scored two or more of its messages. Each run is marked on its own pick; a run that scores k messages level at the top earns 1/k when one of them won |
+| … score gap over 20 / over 35 points | Calls the winner on the judged tests where the model's two best scores, averaged over runs, are more than 20 / 35 points apart (0 when its top is tied). *Too few* below 5 tests |
+| Disagreed with itself on the winner | Share of tests whose runs did not all pick the same message, over tests with two or more scored messages and two or more runs |
+| Same message, different score | Share of messages not scored identically by every run that scored them |
 
-**Detail, on every test with nothing filtered.**
+A run that left a message unscored is skipped for that test, as the workbook
+skips it, rather than marked wrong; a scorer that scored fewer than two of a
+test's messages, or failed on it, is not judged on that test, and the report
+says so beside its count.
+
+**Detail, ours.**
 
 | Metric | Meaning |
 |---|---|
-| Winner accuracy | As above but on all tests; a scorer that ties its top picks gets partial credit |
+| … score gap of 20 or less / 21 to 35 | The other two gap bands, from the workbook's hidden working sheets |
+| Rank correlation | Spearman: ranks centred within each test, pooled across tests. Two-message tests without a clear winner are left out |
+| Winner accuracy | The top pick of the scores averaged over runs, on every test, judged or not; a scorer that ties its top picks gets partial credit. This and the rows below need every message scored, so a test a scorer left partly unscored is left out of them |
 | Pairwise accuracy | Share of message pairs within a test ordered correctly |
 | Top-k accuracy | The winner is among the top k predictions (`--top-k`, default 2) |
 | Lift captured | How much of the gap between "pick at random" and "always pick the winner" the scorer closes |

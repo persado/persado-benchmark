@@ -47,11 +47,14 @@ def _score_args(p):
     p.add_argument("--scorer", default="persado", metavar="SPEC",
                    help="model under test (default: persado). Specs: persado, "
                         "column:<header>, py:<module-or-file>:<func>, cmd:<command>, "
-                        "llm:[openai:|anthropic:]<model>, reply:<file>, workbook, length, random")
+                        "llm:[openai:|anthropic:]<model>, reply:<file>, workbook[:<model>], length, random")
     p.add_argument("--baseline", action="append", default=[], metavar="NAME=SPEC",
-                   help="model to compare against, e.g. --baseline internal=column:model_score")
+                   help="model to compare against, e.g. --baseline internal=column:model_score. "
+                        "'default' runs the workbook's two LLMs: "
+                        + " and ".join(f"{n} ({s})" for n, s in sc.DEFAULT_BASELINES))
     p.add_argument("--runs", type=int, default=5,
-                   help="score each test N times to measure ranking stability (default: 5)")
+                   help="score each test N times, to see whether a scorer agrees with itself "
+                        "(default: 5)")
     p.add_argument("--llm-prompt", metavar="FILE",
                    help="use your own prompt template for llm: baselines")
     p.add_argument("--llm-temperature", type=float, metavar="T",
@@ -110,15 +113,78 @@ def _build_scorers(args, ds: Dataset):
               llm_temperature=getattr(args, "llm_temperature", None))
     out = [sc.build(args.scorer, ds, **kw)]
     for item in args.baseline:
+        if item.strip().lower() == "default":
+            for name, spec in sc.DEFAULT_BASELINES:
+                try:
+                    out.append(sc.build(spec, ds, name=name, **kw))
+                except sc.ScorerError as e:
+                    raise sc.ScorerError(
+                        "--baseline default runs " + " and ".join(
+                            f"{n} ({s})" for n, s in sc.DEFAULT_BASELINES)
+                        + f": {e} Set it, or name the LLMs yourself with "
+                          "--baseline NAME=llm:<provider>:<model>.") from None
+            continue
         name, sep, spec = item.partition("=")
         if not sep or ":" in name:
             name, spec = None, item
         out.append(sc.build(spec, ds, name=name, **kw))
+    out += _models_in_file(args, ds, out)
     names = [s.name for s in out]
     if len(set(names)) != len(names):
         raise sc.ScorerError(f"Scorer names must be unique: {names}. Use NAME=SPEC.")
     _require_brand(ds, out)
     return out
+
+
+def _models_in_file(args, ds: Dataset, chosen) -> list:
+    """With --scorer workbook, the file's other models come along.
+
+    A model-evaluation workbook that came back scored carries three models,
+    and its headline compares all three: reading only Persado's runs would
+    report on a third of what the reader is looking at. Each other model
+    with scores becomes a `workbook:<name>` scorer, unless a baseline of the
+    same name is already scoring it afresh.
+    """
+    if args.scorer.strip().lower() != "workbook":
+        return []
+    taken = {s.name for s in chosen}
+    extra = [sc.WorkbookScorer(ds, m) for m in sc.workbook_models(ds)[1:] if m not in taken]
+    if extra:
+        print("Also read from the file: " + ", ".join(s.name for s in extra)
+              + " (their runs are already in it)", file=sys.stderr)
+    return extra
+
+
+def _blocks(ds: Dataset, scorer_list) -> Optional[list]:
+    """Which scorer's runs go into each model block of a workbook, in order.
+
+    The primary scorer fills the first block, Persado's. The baselines fill
+    the next free blocks in order, so `--baseline default` lands in the Opus
+    and Astra blocks it is named after, and any other LLM takes the next one.
+    A scorer that read its runs from a block keeps that block and writes
+    nothing. Baselines beyond the blocks go on a sheet of their own.
+    """
+    models = ds.rows and next(iter(ds.rows.values())).get("__models")
+    if not models:
+        return None
+    blocks: list = [None] * len(models)
+    rest = []
+    for i, s in enumerate(scorer_list):
+        inner = getattr(s, "inner", s)
+        if isinstance(inner, sc.WorkbookScorer):
+            if inner.model in models:
+                blocks[models.index(inner.model)] = (s.name, False)
+            continue
+        if i == 0:
+            blocks[0] = (s.name, True)
+        else:
+            rest.append(s.name)
+    for name in rest:
+        free = next((j for j in range(1, len(blocks)) if blocks[j] is None), None)
+        if free is None:
+            break
+        blocks[free] = (name, True)
+    return [b[0] if b and b[1] else None for b in blocks]
 
 
 def _concurrency(args) -> Optional[int]:
@@ -223,11 +289,12 @@ def _score_and_lock(ds: Dataset, scorer_list, args, out: Path, extra: dict):
     lock = harness.write_predictions(out, ds.experiments, preds, extra)
     from_file = {s.name for s in scorer_list
                  if isinstance(getattr(s, "inner", s), (sc.ColumnScorer, sc.WorkbookScorer))}
-    _write_scored(ds, {n: p for n, p in preds.items() if n not in from_file}, out)
+    _write_scored(ds, {n: p for n, p in preds.items() if n not in from_file}, out,
+                  _blocks(ds, scorer_list))
     return preds, failures, lock
 
 
-def _write_scored(ds: Dataset, preds, out: Path):
+def _write_scored(ds: Dataset, preds, out: Path, blocks: Optional[list] = None):
     """The input file again, with each scorer's score beside each message.
 
     Written after the lock, and a convenience only: a copy that cannot be
@@ -238,7 +305,7 @@ def _write_scored(ds: Dataset, preds, out: Path):
     if not preds:
         return
     try:
-        path, what = output.write_scored(ds, preds, out)
+        path, what = output.write_scored(ds, preds, out, blocks)
     except Exception as e:  # a convenience copy must not sink a locked run
         print(f"warning: could not write the scored copy of {ds.path.name}: {e}",
               file=sys.stderr)
@@ -382,7 +449,7 @@ def cmd_prompt(args):
           f"1. Paste each prompt into a new chat with the assistant you want to compare.\n"
           f"2. Save all replies into one text file, e.g. {out}/replies.txt\n"
           f"3. persado-benchmark run {args.file} --baseline LLM=reply:{out}/replies.txt\n"
-          f"For ranking stability, repeat steps 1-2 in fresh chats and pass the files "
+          f"To see whether the LLM agrees with itself, repeat steps 1-2 in fresh chats and pass the files "
           f"comma separated.")
 
 

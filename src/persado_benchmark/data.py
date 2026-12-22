@@ -294,9 +294,45 @@ def xlsx_sheet(wb, sheet: Optional[str], p: Path) -> str:
     return "Score vs Response" if "Score vs Response" in wb.sheetnames else wb.sheetnames[0]
 
 
+#: The model-evaluation workbook's layouts, newest first. The current one
+#: carries three models side by side, each with five run columns; the one
+#: before it carried Persado alone, in P..T. Both are still read: a client
+#: may send back either.
+WORKBOOK_LAYOUTS = [
+    {"header": 14, "clicks": 6, "delivered": 7, "names": [3, 4, 5],
+     "runs": [19, 31, 43], "messages_offset": -1},
+    {"header": 13, "clicks": 4, "delivered": 5, "names": [3],
+     "runs": [16], "messages_offset": 0},
+]
+
+
+def workbook_layout(ws) -> Optional[dict]:
+    """The model-evaluation layout this sheet is in, with its models' names
+    read off the score headers ("Opus 5.5 score" -> "Opus 5.5"); None for an
+    ordinary table."""
+    for lay in WORKBOOK_LAYOUTS:
+        h = lay["header"]
+        if (str(ws.cell(h, 1).value or "").strip() == "Campaign"
+                and ws.cell(h, lay["runs"][0]).value == "Run 1"):
+            names = []
+            for c in lay["names"]:
+                name = re.sub(r"\s*score$", "", str(ws.cell(h, c).value or "").strip(),
+                              flags=re.I)
+                # the first block is Persado's in every layout
+                names.append(name or ("Persado" if not names else f"Model {len(names) + 1}"))
+            return dict(lay, models=names)
+    return None
+
+
 def is_workbook(ws) -> bool:
-    """Persado's model-evaluation layout: headers on row 13, runs in P..T."""
-    return str(ws["A13"].value or "").strip() == "Campaign" and ws["P13"].value == "Run 1"
+    return workbook_layout(ws) is not None
+
+
+def run_column(model: str, first: str, i: int) -> str:
+    """The row key of a model's i-th run (1-based). The first model's runs are
+    plain "Run 1".."Run 5", as they always were; the others carry their name:
+    "Opus 5.5 Run 1". A CSV with the same headers reads the same way."""
+    return f"Run {i}" if model == first else f"{model} Run {i}"
 
 
 def _read_xlsx(p: Path, sheet: Optional[str]) -> List[dict]:
@@ -308,30 +344,36 @@ def _read_xlsx(p: Path, sheet: Optional[str]) -> List[dict]:
                         "(or save the sheet as CSV).")
     wb = openpyxl.load_workbook(p, data_only=True)
     ws = wb[xlsx_sheet(wb, sheet, p)]
-    if not is_workbook(ws):  # an ordinary table: first row is the header
+    lay = workbook_layout(ws)
+    if lay is None:  # an ordinary table: first row is the header
         it = ws.iter_rows(values_only=True)
         header = [str(h) if h is not None else f"col{i}" for i, h in enumerate(next(it, []))]
         return [dict(zip(header, r), __at=n) for n, r in enumerate(it, 2)
                 if any(c is not None for c in r)]
-    # Columns A/B are formulas pointing at "Enter messages" unless typed in directly.
-    src = ws
+    # Columns A/B are formulas pointing at "Enter messages" unless typed in
+    # directly, and a file read without Excel has no values for formulas: read
+    # the messages where they were typed. In the current layout "Enter
+    # messages" starts a row higher than this sheet.
+    src, offset = ws, 0
     if ws.title == "Score vs Response" and "Enter messages" in wb.sheetnames:
-        src = wb["Enter messages"]
-    head = src if src is not ws else ws
-    account, channel, industry = head["B1"].value, head["B2"].value, head["B3"].value
+        src, offset = wb["Enter messages"], lay["messages_offset"]
+    account, channel, industry = src["B1"].value, src["B2"].value, src["B3"].value
+    first = lay["models"][0]
     rows = []
-    for r in range(14, ws.max_row + 1):
-        campaign, message = src.cell(r, 1).value, src.cell(r, 2).value
+    for r in range(lay["header"] + 1, ws.max_row + 1):
+        campaign, message = src.cell(r + offset, 1).value, src.cell(r + offset, 2).value
         if campaign is None or message is None:
             continue
         row = {"Campaign": campaign, "Marketing message": message,
-               "Unique clicks": ws.cell(r, 4).value, "Delivered": ws.cell(r, 5).value,
-               "__at": r}
-        for i in range(5):
-            row[f"Run {i + 1}"] = ws.cell(r, 16 + i).value
+               "Unique clicks": ws.cell(r, lay["clicks"]).value,
+               "Delivered": ws.cell(r, lay["delivered"]).value,
+               "__at": r, "__models": lay["models"]}
+        for model, c0 in zip(lay["models"], lay["runs"]):
+            for i in range(5):
+                row[run_column(model, first, i + 1)] = ws.cell(r, c0 + i).value
         if account:
             row["Account"] = account
-            row["__account_cell"] = f"{head.title}!B1"
+            row["__account_cell"] = f"{src.title}!B1"
         if channel:
             row["Channel"] = channel
         if industry:

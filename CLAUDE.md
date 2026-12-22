@@ -59,7 +59,7 @@ carries the package only (`MANIFEST.in`): tests run from the repository.
 | `data.py` | reading any file into blind experiments + sealed outcomes; column aliases; long/wide layouts |
 | `scorers.py` | everything that turns copy into scores, Persado's API client included |
 | `harness.py` | the blind protocol: score, lock, reveal |
-| `metrics.py` | the workbook's three headline metrics, plus the detail ones |
+| `metrics.py` | the workbook's headline rows (calls the winner, by score gap, the two stability rows), plus the detail ones |
 | `report.py` | rendering; the only place that decides what a reader is told |
 | `output.py` | the input file written back in its own format, with each scorer's score |
 

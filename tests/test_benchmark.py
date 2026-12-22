@@ -48,8 +48,22 @@ class Metrics(unittest.TestCase):
         self.assertAlmostEqual(rec["top1"], rec["chance_top1"])
         self.assertAlmostEqual(rec["pairwise"], 0.5)
         self.assertAlmostEqual(rec["pick_rate"], rec["avg_rate"])
-        self.assertTrue(rec["tied"])
-        self.assertIsNone(rec["hit"])  # the workbook leaves tied top scores out
+        self.assertFalse(rec["tied"])        # the results are not tied; the scorer is
+        self.assertTrue(rec["judged"])       # and that is no reason to excuse it
+        # it ties all four, so it is making a four-way coin flip and is marked
+        # as one — exactly chance, rather than being left out of the count
+        self.assertAlmostEqual(rec["hit"], rec["hit_chance"])
+        self.assertAlmostEqual(rec["hit"], 1 / 4)
+
+    def test_a_run_is_marked_on_its_own_pick(self):
+        """Three runs, two right and one wrong: two thirds, not all or nothing."""
+        rec = metrics.score_experiment([0.03, 0.02], [[9, 1], [1, 9], [9, 1]],
+                                       [(600, 20000), (400, 20000)])
+        self.assertTrue(rec["judged"])
+        self.assertAlmostEqual(rec["hit"], 2 / 3)
+        # averaging the runs first would have rounded this to a confident 1.0
+        self.assertEqual([sum(c) / len(c) for c in zip(*[[9, 1], [1, 9], [9, 1]])],
+                         [19 / 3, 11 / 3])
 
     def test_significance_decides_what_is_judged(self):
         self.assertLess(metrics.two_proportion_p(600, 20000, 400, 20000), 0.001)
@@ -64,9 +78,56 @@ class Metrics(unittest.TestCase):
         recs = [metrics.score_experiment([0.01, 0.02], [[0, 1]]) for _ in range(10)]
         self.assertAlmostEqual(metrics.p_vs_guessing(recs), 0.5 ** 10)
 
-    def test_stability(self):
-        self.assertEqual(metrics.score_experiment([1, 2, 3], [[1, 2, 3], [2, 4, 9]])["stable"], 1)
-        self.assertEqual(metrics.score_experiment([1, 2, 3], [[1, 2, 3], [2, 1, 9]])["stable"], 0)
+    def test_disagreed_with_itself_is_about_the_pick_not_the_ranking(self):
+        """The old ranking stability failed a test whose lower ranks moved;
+        the workbook asks only whether every run picked the same message."""
+        self.assertFalse(metrics.score_experiment([1, 2, 3], [[1, 2, 3], [2, 1, 9]])["disagreed"])
+        self.assertTrue(metrics.score_experiment([1, 2, 3], [[1, 2, 3], [2, 9, 1]])["disagreed"])
+        # a run that ties its top picks the first of them, as the workbook's MATCH does
+        self.assertFalse(metrics.score_experiment([1, 2, 3], [[5, 5, 1], [5, 4, 1]])["disagreed"])
+        self.assertIsNone(metrics.score_experiment([1, 2, 3], [[1, 2, 3]])["disagreed"])
+
+    def test_same_message_different_score_counts_messages(self):
+        rec = metrics.score_experiment([1, 2, 3], [[1, 2, 3], [1, 2, 4], [1, 2, 3]])
+        self.assertEqual((rec["moved"], rec["rescored"]), (1, 3))
+        s = metrics.summarize([rec], n_boot=0)
+        self.assertAlmostEqual(s["same_message_different_score"]["value"], 1 / 3)
+
+    def test_the_score_gap_is_between_the_two_best_averaged_scores(self):
+        self.assertEqual(metrics.score_experiment([1, 2, 3], [[10, 50, 80], [20, 50, 90]])["gap"],
+                         35)
+        self.assertEqual(metrics.score_experiment([1, 2, 3], [[80, 50, 80]])["gap"], 0)
+
+    def test_gap_bands_split_the_judged_tests(self):
+        counts = [(100, 10000), (300, 10000)]
+        recs = [metrics.score_experiment([0.01, 0.03], [[10, 50]], counts),    # gap 40, right
+                metrics.score_experiment([0.01, 0.03], [[60, 30]], counts),    # gap 30, wrong
+                metrics.score_experiment([0.01, 0.03], [[45, 50]], counts)]    # gap 5, right
+        s = metrics.summarize(recs, n_boot=0)
+        self.assertEqual((s["n_gap_over_20"], s["hits_gap_over_20"]), (2, 1))
+        self.assertEqual((s["n_gap_over_35"], s["hits_gap_over_35"]), (1, 1))
+        self.assertEqual(s["n_gap_20_or_less"] + s["n_gap_over_20"], s["judged"])
+
+    def test_a_missing_run_is_skipped_not_marked_wrong(self):
+        counts = [(100, 10000), (300, 10000)]
+        five = metrics.score_experiment([0.01, 0.03], [[1, 9]] * 5, counts)
+        one = metrics.score_experiment([0.01, 0.03], [[1, 9]] + [[None, None]] * 4, counts)
+        self.assertEqual(five["hit"], one["hit"])
+        self.assertIsNone(one["disagreed"])
+
+    def test_a_run_that_missed_a_message_does_not_vote(self):
+        counts = [(100, 10000), (300, 10000), (200, 10000)]
+        rec = metrics.score_experiment([0.01, 0.03, 0.02],
+                                       [[1, 9, 5], [8, None, 5], [1, 9, 5]], counts)
+        self.assertEqual(rec["hit"], 1.0)
+        self.assertFalse(rec["disagreed"])
+
+    def test_a_scorer_that_scored_one_message_is_not_judged(self):
+        counts = [(100, 10000), (300, 10000)]
+        rec = metrics.score_experiment([0.01, 0.03], [[None, 9]] * 5, counts)
+        self.assertFalse(rec["judged"])
+        self.assertTrue(rec["unscored"])
+        self.assertIsNone(rec["top1"], "a partly scored test has no ordering to compare")
 
     def test_aggregate_and_ci(self):
         recs = [metrics.score_experiment([0.01, 0.02], [[0, 1]]) for _ in range(30)]
@@ -78,6 +139,32 @@ class Metrics(unittest.TestCase):
         self.assertAlmostEqual(s["lift_captured"]["value"], 0.5)
         h = metrics.head_to_head(recs, list(reversed(recs)), n_boot=200)
         self.assertAlmostEqual(h["diff"], 0.0)
+
+    def test_a_single_run_scores_the_same_as_five_identical_ones(self):
+        """A scorer that returns the same numbers every time must not be marked
+        down for being asked once. The workbook got this wrong by averaging
+        every run slot rather than the runs that were there, which turned 80%
+        into 16% on a sheet with one column filled."""
+        counts = [(40, 1000), (120, 1000)]
+        rates = [c / d for c, d in counts]
+        one = metrics.score_experiment(rates, [[10, 20]], counts=counts)
+        five = metrics.score_experiment(rates, [[10, 20]] * 5, counts=counts)
+        self.assertEqual((one["hit"], one["judged"]), (five["hit"], five["judged"]))
+        self.assertEqual(one["hit"], 1.0)
+
+    def test_head_to_head_counts_only_judged_tests(self):
+        """A test the results cannot separate has no winner to call, so it must
+        not dilute the difference between two scorers."""
+        apart = [(40, 1000), (120, 1000)]       # the results separate these
+        close = [(60, 1000), (61, 1000)]        # these they do not
+        def rec(run, counts):
+            return metrics.score_experiment([c / d for c, d in counts],
+                                            [run], counts=counts)
+        a = [rec([0, 1], apart)] + [rec([0, 1], close)] * 20   # picks the winner
+        b = [rec([1, 0], apart)] + [rec([1, 0], close)] * 20   # picks the loser
+        h = metrics.head_to_head(a, b, n_boot=0)
+        self.assertEqual((h["wins"], h["losses"]), (1, 0))
+        self.assertAlmostEqual(h["diff"], 1.0)
 
 
 class Loading(unittest.TestCase):
@@ -212,6 +299,60 @@ class Pacing(unittest.TestCase):
         self.assertIsNone(meta["concurrency"])   # … and null when nothing was paced
 
 
+class FailedTests(unittest.TestCase):
+    def test_a_scorer_that_failed_a_test_loses_only_that_test(self):
+        """The workbook leaves a model's blank cells out of that model's
+        figures only. Dropping the test for every scorer let one scorer's
+        failures choose the campaigns the others are marked on."""
+        from persado_benchmark.data import Outcome
+        ids = {f"t{i}": ["a", "b"] for i in range(6)}
+        outcomes = {e: {"a": Outcome(0.01, 100, 10000), "b": Outcome(0.03, 300, 10000)}
+                    for e in ids}
+        preds = {"A": {e: [[1, 9]] for e in ids},
+                 "B": {e: [[1, 9]] for e in list(ids)[:4]}}
+        r = harness.evaluate(ids, outcomes, preds, n_boot=0)
+        self.assertEqual(r["experiments"], 6)
+        self.assertEqual((r["scorers"]["A"]["judged"], r["scorers"]["B"]["judged"]), (6, 4))
+        self.assertEqual(r["scorers"]["B"]["unscored"], 2)
+        self.assertEqual(r["head_to_head"]["B"]["diff"], 0.0)
+        self.assertEqual(r["skipped"], {}, "no test is dropped for everyone")
+
+
+class HeadlineReport(unittest.TestCase):
+    """What a reader is told next to the workbook's rows."""
+
+    def render(self, preds, n=8, runs=5):
+        from persado_benchmark.data import Outcome
+        ids = {f"t{i}": ["a", "b"] for i in range(n)}
+        outcomes = {e: {"a": Outcome(0.01, 100, 10000), "b": Outcome(0.03, 300, 10000)}
+                    for e in ids}
+        preds = {name: {e: f(i) for i, e in enumerate(ids) if f(i) is not None}
+                 for name, f in preds.items()}
+        r = harness.evaluate(ids, outcomes, preds, n_boot=0)
+        return report.render(r, {"runs": runs})
+
+    def test_fewer_than_five_in_a_band_is_too_few_to_report(self):
+        text = self.render({"A": lambda i: [[10, 90]] if i < 3 else [[50, 55]]})
+        self.assertIn("too few (3)", text)                 # over 20: three tests
+        self.assertIn("score gap over 20 points", text)
+
+    def test_a_scorer_judged_on_fewer_tests_is_said_to_be(self):
+        text = self.render({"A": lambda i: [[10, 90]] * 5,
+                            "B": lambda i: [[10, 90]] * 5 if i < 6 else None})
+        self.assertIn("B left 2 tests with a clear winner unscored", text)
+
+    def test_a_score_off_the_0_100_scale_is_flagged_beside_the_gap(self):
+        text = self.render({"A": lambda i: [[0.1, 0.9]]}, runs=1)
+        self.assertIn("not on Persado's 0-100 scale", text)
+        self.assertIn("neither stability row can be measured", text)
+
+    def test_the_stability_rows_appear_when_runs_vary(self):
+        text = self.render({"A": lambda i: [[10, 90], [90, 10], [10, 90]]})
+        self.assertIn("Disagreed with itself on the winner", text)
+        self.assertIn("100.0% (8 of 8)", text)
+        self.assertIn("Same message, different score", text)
+
+
 class Protocol(unittest.TestCase):
     def test_scorer_never_receives_outcomes(self):
         ds = load(ROOT / "examples/long_counts.csv")
@@ -287,20 +428,44 @@ class Protocol(unittest.TestCase):
 class Workbook(unittest.TestCase):
     """The harness must reproduce the numbers of Persado's model-evaluation workbook."""
 
-    EXPECTED = {"calls_the_winner": 2 / 3, "rank_correlation": 0.612056372482123,
-                "stability": 1.0}  # from recalculating the workbook's Worked Example sheet
+    # What Excel computed on the workbook's Worked Example sheet, recalculated
+    # in Excel itself; the rank correlation is ours (a detail metric), kept as
+    # the value the workbook's formulas produced when it still reported one.
+    EXPECTED = {
+        "Persado": {"calls_the_winner": 48 / 60, "gap_over_20": 21 / 23,
+                    "gap_over_35": 16 / 17, "disagreed": 0.0,
+                    "same_message_different_score": 0.0,
+                    "rank_correlation": 0.6521739130434783},
+        "Opus 5.5": {"calls_the_winner": 34.6 / 60, "disagreed": 10 / 70,
+                     "same_message_different_score": 103 / 143},
+        "Astra 6.2": {"calls_the_winner": 30.1 / 60, "disagreed": 9 / 70,
+                      "same_message_different_score": 141 / 143},
+    }
 
-    def check(self, path, extra=()):
+    def check(self, path, extra=(), models=("Persado", "Opus 5.5", "Astra 6.2")):
         tmp = tempfile.mkdtemp()
         self.assertEqual(main(["run", str(path), "--scorer", "workbook", "--bootstrap", "50",
                                "--out", tmp, *extra]), 0)
-        s = json.loads(Path(tmp, "results.json").read_text())["result"]["scorers"]["Persado"]
-        for metric, value in self.EXPECTED.items():
-            self.assertAlmostEqual(s[metric]["value"], value, places=9)
-        self.assertEqual((s["judged"], s["tied"], s["too_close"]), (3, 1, 1))
+        got = json.loads(Path(tmp, "results.json").read_text())["result"]["scorers"]
+        self.assertEqual(list(got), list(models))
+        for model in models:
+            for metric, value in self.EXPECTED[model].items():
+                with self.subTest(model=model, metric=metric):
+                    self.assertAlmostEqual(got[model][metric]["value"], value, places=9)
+        s = got["Persado"]
+        self.assertEqual((s["judged"], s["tied"], s["too_close"]), (60, 0, 10))
 
     def test_worked_example_csv(self):
         self.check(ROOT / "examples/worked_example.csv")
+
+    def test_the_workbook_itself(self):
+        """The Worked Example sheet of the workbook in docs/, read as it is:
+        three models, headers on row 14, runs in S, AE and AQ."""
+        try:
+            import openpyxl  # noqa: F401
+        except ImportError:
+            self.skipTest("openpyxl not installed")
+        self.check(ROOT / "docs/persado_prove_final.xlsx", ["--sheet", "Worked Example"])
 
     def workbook(self, account=None):
         try:
@@ -325,9 +490,11 @@ class Workbook(unittest.TestCase):
         wb.save(path)
         return path
 
-    def test_worked_example_xlsx_layout(self):
+    def test_the_earlier_workbook_layout_is_still_read(self):
+        """Headers on row 13, Persado's runs in P..T: workbooks sent out before
+        the three-model layout still come back in it."""
         path = self.workbook()
-        self.check(path)
+        self.check(path, models=("Persado",))
         self.assertEqual(load(path).experiments[0].channel, "Email Subject Line")
 
     def test_the_account_cell_is_the_brand(self):
@@ -358,14 +525,14 @@ class LLMPrompt(unittest.TestCase):
         from persado_benchmark import prompts
         ds = load(ROOT / "examples/worked_example.csv")
         text = prompts.render_batch(ds.experiments, "click")
-        self.assertIn("Your February statement is ready", text)
+        self.assertIn("Last chance to claim your £175 switching offer", text)
         self.assertIn("click-through rate", text)
         for outs in ds.outcomes.values():
             for o in outs.values():
                 self.assertNotIn(str(int(o.successes)), text)
                 self.assertNotIn(str(int(o.trials)), text)
         single = prompts.render_single(ds.experiments[0], "click")
-        self.assertIn("exactly 2 numbers", single)
+        self.assertIn(f"exactly {len(ds.experiments[0].variants)} numbers", single)
         self.assertNotIn("{", single.replace('{"scores"', ""))  # no unfilled placeholders
 
     def test_paste_flow_round_trip(self):
@@ -373,7 +540,7 @@ class LLMPrompt(unittest.TestCase):
         tmp = tempfile.mkdtemp()
         src = str(ROOT / "examples/worked_example.csv")
         self.assertEqual(main(["prompt", src, "--batch", "2", "--out", tmp]), 0)
-        self.assertEqual(len(list(Path(tmp).glob("prompt_*.txt"))), 3)
+        self.assertEqual(len(list(Path(tmp).glob("prompt_*.txt"))), 35)
         ds = load(src)
         # a chatty assistant: fences, commentary, and scores that prefer longer messages
         reply = "Sure! Here you go:\n```json\n" + "\n".join(
