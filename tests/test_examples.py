@@ -21,9 +21,16 @@ EXAMPLES = {
 }
 
 
+def source(name):
+    """The worked example lives in the package, because the demo runs on it."""
+    if name == "worked_example":
+        return ROOT / "src" / "persado_benchmark" / "worked_example.csv"
+    return ROOT / "examples" / f"{name}.csv"
+
+
 def run(name):
     out = Path(tempfile.mkdtemp()) / "run"
-    code = main(["run", str(ROOT / "examples" / f"{name}.csv"),
+    code = main(["run", str(source(name)),
                  "--scorer", EXAMPLES[name], "--out", str(out)])
     assert code == 0, f"{name} exited {code}"
     return ((out / "report.md").read_text(),

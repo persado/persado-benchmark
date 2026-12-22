@@ -17,7 +17,7 @@ what actually happened.
 
 ```bash
 pip install persado-benchmark          # or: git clone … && pip install -e .
-persado-benchmark demo                 # 50 synthetic tests, no API key needed
+persado-benchmark demo                 # the workbook's worked example, no API key needed
 ```
 
 ## Quick start
@@ -89,27 +89,36 @@ again: scores already received are cached and are not paid for twice.
 ### 4. Read the report
 
 The report is printed when scoring ends. It has this shape; the numbers below
-come from `persado-benchmark demo`, which uses simulated tests and simulated
-scorers, so they are not Persado results.
+come from `persado-benchmark demo`, which runs the workbook's worked example
+and prints what Excel shows on that sheet. Its campaigns, messages and volumes
+are invented. Each model's scores are set so that it calls the winner as often
+as it did across real A/B tests from Persado accounts, and, for Persado, so
+that this changes with the score gap as it did there. Those rates were
+projected onto two-message tests: read them as a measurement replayed, not as
+a fresh one.
 
 ```
-A/B tests:           50
-Messages scored:     133
-Predictions locked:  2026-11-11T09:08:26+00:00  sha256 6d582bf7fcf8… (before results were read)
+A/B tests:           70
+Messages scored:     143
+Predictions locked:  2026-12-22T21:01:19+00:00  sha256 59f6794e05ed… (before results were read)
 
 HEADLINE (same rules as Persado's model-evaluation workbook)
-                                simulated-strong      simulated-weak       shortest-wins  Random
-  Calls the winner            82.8% [68.2, 96.0]  65.5% [47.6, 82.1]  25.9% [11.1, 42.2]   43.0%
-    score gap over 20 points         too few (0)         too few (0)         too few (0)
-    score gap over 35 points         too few (0)         too few (0)         too few (0)
-  Tests judged                                29                  29                  29
+                                                  Persado            Opus 5.5           Astra 6.2  Random
+  Calls the winner                     80.0% [69.1, 88.9]  57.7% [45.9, 69.3]  50.2% [37.8, 62.3]   49.2%
+    score gap over 20 points                  91.3% of 23         too few (1)         too few (2)
+    score gap over 35 points                  94.1% of 17         too few (0)         too few (0)
+  Tests judged                                         60                  60                  60
+  Disagreed with itself on the winner      0.0% (0 of 70)    14.3% (10 of 70)     12.9% (9 of 70)
+  Same message, different score               0.0% of 143        72.0% of 143        98.6% of 143
 
-  simulated-strong: 29 of 50 tests judged (24 called correctly) · 0 tied · 21 too close to call (p ≥ 0.05)
-  Chance of guessing 24 or more of 29 winners: p < 0.001
+  Persado: 60 of 70 tests judged (48 called correctly) · 0 tied · 10 too close to call (p ≥ 0.05)
+  Chance of guessing 48 or more of 60 winners: p < 0.001
 
-ALL 50 TESTS, NOTHING FILTERED
-                       Winner accuracy  Pairwise  Top-2  Lift captured  Rank correlation
-  simulated-strong  70.0% [56.0, 82.0]     71.8%  94.7%            83%              0.77
+ALL 70 TESTS, NOTHING FILTERED
+                      Winner accuracy  Pairwise   Top-2  Lift captured  Rank correlation
+  Persado          80.7% [71.4, 88.6]     80.7%  100.0%            56%              0.65
+  Opus 5.5         58.6% [47.9, 69.3]     59.5%  100.0%             7%              0.20
+  Astra 6.2        47.1% [35.7, 59.3]     49.5%  100.0%            -4%              0.07
   …
 ```
 
@@ -120,8 +129,12 @@ Compare it with the **Random baseline**, what guessing would score on the same
 tests. The two lines under it are the same figure on the tests where the
 model's two best scores were more than 20 and more than 35 points apart, on
 Persado's 0–100 scale; below 5 tests they read *too few*, as in the workbook.
-A scorer run more than once also gets two stability rows, **Disagreed with
-itself on the winner** and **Same message, different score**. [Metrics](#metrics) explains every number, and
+A model whose scores sit close together rarely opens a gap that wide: above,
+Opus 5.5 and Astra 6.2 do on one or two tests, so those lines read *too few*.
+That blank is a finding, not missing data. A scorer run more than once also
+gets two stability rows, **Disagreed with itself on the winner** and **Same
+message, different score**; a scorer that gives one fixed score reads zero on
+both, as Persado does here. [Metrics](#metrics) explains every number, and
 [Reading the result fairly](#reading-the-result-fairly) what a good result
 does and does not show.
 
@@ -156,8 +169,8 @@ examples — the same six A/B tests written four ways.
 | **Wide** — one test per row, `_a` / `_b` / `_c` suffixes | [`wide_counts.csv`](https://github.com/persado/persado-benchmark/blob/main/examples/wide_counts.csv) | [`wide_rate.csv`](https://github.com/persado/persado-benchmark/blob/main/examples/wide_rate.csv) |
 
 A filled-in model-evaluation workbook (`.xlsx`) is a fifth input and reads as
-long + counts, with the runs of all three of its models; [`worked_example.csv`](https://github.com/persado/persado-benchmark/blob/main/examples/worked_example.csv) is the same
-data as a CSV: Persado's runs in `Run 1`–`Run 5`, each LLM's in
+long + counts, with the runs of all three of its models; [`worked_example.csv`](https://github.com/persado/persado-benchmark/blob/main/src/persado_benchmark/worked_example.csv), the demo's
+data, is the workbook's worked example as a CSV: Persado's runs in `Run 1`–`Run 5`, each LLM's in
 `<name> Run 1`–`<name> Run 5`.
 
 Every one of those runs is in [`examples/results/`](https://github.com/persado/persado-benchmark/tree/main/examples/results), and the
@@ -170,10 +183,10 @@ whichever shape your export already has.
 
 **The outcome column changes what can be concluded.** On those six tests:
 
-| | Tests judged | Calls the winner |
-|---|---|---|
-| counts | 3 of 6 | 66.7% |
-| a rate | 6 of 6 | 50.0% |
+| | Tests judged | Called correctly | The report's headline |
+|---|---|---|---|
+| counts | 3 of 6 | 2 of 3 | *too few (3)*: below 5 judged tests, as in the workbook |
+| a rate | 6 of 6 | 3 of 6 | 50.0% |
 
 Same data, same scores. With counts, a test is judged only once its best
 message beat the runner-up in a two-proportion test (p < 0.05), and three of

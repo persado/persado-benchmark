@@ -47,3 +47,7 @@ version = { attr = "persado_benchmark.__version__" }
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+# The demo runs on the workbook's worked example, so it ships with the package.
+persado_benchmark = ["worked_example.csv"]

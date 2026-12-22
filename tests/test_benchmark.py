@@ -420,9 +420,31 @@ class Protocol(unittest.TestCase):
         acc = res["scorers"]["model_score"]["winner_accuracy"]["value"]
         self.assertAlmostEqual(acc, 1 / 2)
 
-    def test_demo(self):
-        self.assertEqual(main(["demo", "--tests", "60", "--bootstrap", "50",
-                               "--out", tempfile.mkdtemp()]), 0)
+    def test_the_demo_is_the_worked_example(self):
+        """The demo once ran simulated scorers on synthetic tests: numbers that
+        matched nothing a reader could open, under scorer names the workbook
+        does not have. It runs the workbook's worked example now, so it must
+        print what Excel prints on that sheet, for all three models."""
+        tmp = tempfile.mkdtemp()
+        self.assertEqual(main(["demo", "--bootstrap", "0", "--out", tmp]), 0)
+        got = json.loads(Path(tmp, "results.json").read_text())["result"]["scorers"]
+        self.assertEqual(list(got), list(Workbook.EXPECTED))
+        for model, want in Workbook.EXPECTED.items():
+            for key, value in want.items():
+                with self.subTest(model=model, metric=key):
+                    self.assertAlmostEqual(got[model][key]["value"], value, places=9)
+        report = Path(tmp, "report.md").read_text()
+        self.assertIn("campaigns, messages and volumes are invented", report)
+        self.assertTrue(Path(tmp, "worked_example.csv").is_file())
+
+    def test_the_worked_example_ships_with_the_package(self):
+        """`pip install` carries the package only, so the demo's data has to
+        be inside it, not in examples/."""
+        from importlib import resources
+        self.assertTrue(resources.files("persado_benchmark")
+                        .joinpath("worked_example.csv").is_file())
+        toml = (ROOT / "pyproject.toml").read_text()
+        self.assertIn('persado_benchmark = ["worked_example.csv"]', toml)
 
 
 class Workbook(unittest.TestCase):
@@ -456,7 +478,7 @@ class Workbook(unittest.TestCase):
         self.assertEqual((s["judged"], s["tied"], s["too_close"]), (60, 0, 10))
 
     def test_worked_example_csv(self):
-        self.check(ROOT / "examples/worked_example.csv")
+        self.check(ROOT / "src/persado_benchmark/worked_example.csv")
 
     def test_the_workbook_itself(self):
         """The Worked Example sheet of the workbook in docs/, read as it is:
@@ -472,7 +494,7 @@ class Workbook(unittest.TestCase):
             import openpyxl
         except ImportError:
             self.skipTest("openpyxl not installed")
-        rows = list(csv.reader(open(ROOT / "examples/worked_example.csv")))[1:]
+        rows = list(csv.reader(open(ROOT / "src/persado_benchmark/worked_example.csv")))[1:]
         wb = openpyxl.Workbook()
         em = wb.active
         em.title = "Enter messages"
@@ -523,7 +545,7 @@ class Workbook(unittest.TestCase):
 class LLMPrompt(unittest.TestCase):
     def test_prompt_has_content_but_no_results(self):
         from persado_benchmark import prompts
-        ds = load(ROOT / "examples/worked_example.csv")
+        ds = load(ROOT / "src/persado_benchmark/worked_example.csv")
         text = prompts.render_batch(ds.experiments, "click")
         self.assertIn("Last chance to claim your £175 switching offer", text)
         self.assertIn("click-through rate", text)
@@ -538,7 +560,7 @@ class LLMPrompt(unittest.TestCase):
     def test_paste_flow_round_trip(self):
         from persado_benchmark import prompts
         tmp = tempfile.mkdtemp()
-        src = str(ROOT / "examples/worked_example.csv")
+        src = str(ROOT / "src/persado_benchmark/worked_example.csv")
         self.assertEqual(main(["prompt", src, "--batch", "2", "--out", tmp]), 0)
         self.assertEqual(len(list(Path(tmp).glob("prompt_*.txt"))), 35)
         ds = load(src)
@@ -565,7 +587,7 @@ class LLMPrompt(unittest.TestCase):
         return mock.patch.dict(os.environ, clean, clear=True)
 
     def test_provider_brings_its_own_endpoint_and_key(self):
-        ds = load(ROOT / "examples/worked_example.csv")
+        ds = load(ROOT / "src/persado_benchmark/worked_example.csv")
         with self._llm_env(OPENAI_API_KEY="o-key", ANTHROPIC_API_KEY="a-key",
                            LLM_BASE_URL="https://elsewhere/v1", LLM_API_KEY="l-key"):
             a = scorers.build("llm:anthropic:claude-x", ds)
@@ -582,7 +604,7 @@ class LLMPrompt(unittest.TestCase):
 
     def test_openai_base_url_moves_the_openai_provider_only(self):
         # a key issued by a gateway is useless at api.openai.com
-        ds = load(ROOT / "examples/worked_example.csv")
+        ds = load(ROOT / "src/persado_benchmark/worked_example.csv")
         with self._llm_env(OPENAI_API_KEY="o-key", OPENAI_BASE_URL="https://gateway/",
                            ANTHROPIC_API_KEY="a-key", ANTHROPIC_BASE_URL="https://x"):
             o = scorers.build("llm:openai:gpt-x", ds)
@@ -591,13 +613,13 @@ class LLMPrompt(unittest.TestCase):
         self.assertEqual(a.base, "https://api.anthropic.com/v1")
 
     def test_colon_in_a_model_name_is_not_a_provider(self):
-        ds = load(ROOT / "examples/worked_example.csv")
+        ds = load(ROOT / "src/persado_benchmark/worked_example.csv")
         with self._llm_env(LLM_API_KEY="l-key", LLM_BASE_URL="http://localhost:11434/v1"):
             s = scorers.build("llm:llama3:8b", ds)
         self.assertEqual((s.model, s.base), ("llama3:8b", "http://localhost:11434/v1"))
 
     def test_provider_without_its_key_names_the_variable(self):
-        ds = load(ROOT / "examples/worked_example.csv")
+        ds = load(ROOT / "src/persado_benchmark/worked_example.csv")
         with self._llm_env(LLM_API_KEY="l-key", OPENAI_API_KEY="o-key"):
             with self.assertRaises(scorers.ScorerError) as e:
                 scorers.build("llm:anthropic:claude-x", ds)
@@ -614,7 +636,7 @@ class LLMPrompt(unittest.TestCase):
             return {"choices": [{"message": {"content": json.dumps(
                 {"scores": list(range(n, 0, -1))})}}]}
 
-        src = str(ROOT / "examples/worked_example.csv")
+        src = str(ROOT / "src/persado_benchmark/worked_example.csv")
         out = tempfile.mkdtemp()
         with self._llm_env(OPENAI_API_KEY="o-key", ANTHROPIC_API_KEY="a-key"), \
                 mock.patch.object(scorers, "post_json", fake_post):
@@ -639,7 +661,7 @@ class LLMPrompt(unittest.TestCase):
             return {"choices": [{"message": {"content": json.dumps(
                 {"scores": list(range(n, 0, -1))})}}]}
 
-        src = str(ROOT / "examples/worked_example.csv")
+        src = str(ROOT / "src/persado_benchmark/worked_example.csv")
         out = tempfile.mkdtemp()
         with self._llm_env(OPENAI_API_KEY="o-key"), \
                 mock.patch.object(scorers, "post_json", fake_post):
@@ -659,7 +681,7 @@ class LLMPrompt(unittest.TestCase):
         self.assertIn("LLM temperature 0", text)
 
     def test_llm_temperature_is_part_of_the_cache_identity(self):
-        ds = load(ROOT / "examples/worked_example.csv")
+        ds = load(ROOT / "src/persado_benchmark/worked_example.csv")
         with self._llm_env(OPENAI_API_KEY="o-key"):
             ids = {scorers.build("llm:openai:gpt-x", ds, llm_temperature=t).identity()
                    for t in (None, 0.0, 1.0)}

@@ -4,6 +4,25 @@ Each version's changes, newest first. Versions follow
 [semantic versioning](https://semver.org): while the version is 0.x, the
 middle number goes up for any change in what a run does or reports.
 
+## 0.10.1
+
+- `demo` runs the workbook's worked example and prints what Excel shows on
+  that sheet: Persado, Opus 5.5 and Astra 6.2, five runs each, 80.0%, 57.7%
+  and 50.2% calls the winner. It used to run simulated scorers on synthetic
+  tests: numbers that matched nothing a reader could open, under scorer names
+  the workbook does not have (`simulated-strong`, `simulated-weak`,
+  `shortest-wins`), scored off Persado's scale and once each, so the gap and
+  stability rows never showed. The report's banner says what the example is:
+  invented campaigns, with each model's scores set to reproduce rates
+  measured on real A/B tests, projected onto two-message tests.
+- `worked_example.csv` moves from `examples/` into the package, so the demo
+  works after `pip install`; the synthetic generator (`demo.py`) and
+  `demo --tests` are gone. The demo leaves a copy of the CSV in its output
+  directory, to copy the format from.
+- The README's demo sample is the worked example's, and its counts-versus-rate
+  table says what the report prints for three judged tests, *too few (3)*,
+  rather than the 66.7% it no longer shows.
+
 ## 0.10.0
 
 The headline follows the model-evaluation workbook as it now stands: three

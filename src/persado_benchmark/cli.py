@@ -5,10 +5,11 @@ import argparse
 import json
 import sys
 from datetime import datetime, timezone
+from importlib import resources
 from pathlib import Path
 from typing import Optional
 
-from . import __version__, demo as demo_mod, harness, output, report, scorers as sc
+from . import __version__, harness, output, report, scorers as sc
 from .data import METRICS, SOURCES, DataError, Dataset, load
 
 
@@ -453,27 +454,36 @@ def cmd_prompt(args):
           f"comma separated.")
 
 
+WORKED_EXAMPLE = "worked_example.csv"   # shipped inside the package
+DEMO_BANNER = (
+    "The workbook's worked example. Its campaigns, messages and volumes are invented;\n"
+    "each model's scores are set so that it calls the winner as often as it did across\n"
+    "real A/B tests from Persado accounts, and, for Persado, so that this changes with\n"
+    "the score gap as it did there. Those rates were projected onto two-message tests,\n"
+    "so read them as what was measured, replayed, not as a fresh measurement.")
+
+
 def cmd_demo(args):
+    """The worked example, run end to end: the numbers Excel shows on the
+    workbook's Worked Example sheet, produced here by the same rules."""
     out = _out_dir(args)
-    csv_path = out / "demo_klaviyo_style_export.csv"
-    quality = demo_mod.generate(csv_path, args.tests, args.seed)
-    ds = load(csv_path, "klaviyo", "click")
+    out.mkdir(parents=True, exist_ok=True)
+    src = resources.files(__package__).joinpath(WORKED_EXAMPLE)
+    csv_path = out / WORKED_EXAMPLE
+    csv_path.write_bytes(src.read_bytes())
+    ds = load(csv_path)
     sealed = harness.SealedOutcomes(ds.outcomes)
     ds.outcomes = {}
-    scorer_list = [demo_mod.SimulatedScorer("simulated-strong", quality, 0.12, 1),
-                   demo_mod.SimulatedScorer("simulated-weak", quality, 0.60, 2),
-                   sc.LengthScorer()]
-    args.runs, args.concurrency = 1, 1
-    ds.experiments = ds.experiments[:args.tests]
+    scorer_list = [sc.WorkbookScorer(ds, m) for m in sc.workbook_models(ds)]
+    args.runs, args.concurrency = 5, 1          # five runs, as the workbook asks for
     preds, failures, lock = _score_and_lock(
         ds, scorer_list, args, out, {"mode": "demo", "outcomes_sha256": sealed.sha256})
     result = _evaluate({e.id: [v.id for v in e.variants] for e in ds.experiments},
                        sealed.reveal(lock), preds, args)
-    _finish(result, _meta(
-        ds, lock, failures, 1, args, title="BENCHMARK DEMO (SYNTHETIC DATA)",
-        banner="Simulated A/B tests and simulated scorers. These numbers show how the "
-               "harness works;\nthey are not results for Persado or any real model."), out)
-    print(f"Sample export to copy the format from: {csv_path}")
+    _finish(result, _meta(ds, lock, failures, args.runs, args,
+                          title="BENCHMARK DEMO (THE WORKBOOK'S WORKED EXAMPLE)",
+                          banner=DEMO_BANNER), out)
+    print(f"The worked example, to copy the format from: {csv_path}")
 
 
 def main(argv=None) -> int:
@@ -515,8 +525,7 @@ def main(argv=None) -> int:
     p = sub.add_parser("sources", help="list optional platform presets")
     p.set_defaults(fn=cmd_sources)
 
-    p = sub.add_parser("demo", help="run on synthetic data, no API key needed")
-    p.add_argument("--tests", type=int, default=50)
+    p = sub.add_parser("demo", help="run on the workbook's worked example, no API key needed")
     _eval_args(p); _out_arg(p)
     p.set_defaults(fn=cmd_demo)
 

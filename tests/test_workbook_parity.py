@@ -275,7 +275,7 @@ EXCEL = {
 
 def worked_example(model="Persado"):
     out = []
-    with open(ROOT / "examples" / "worked_example.csv", encoding="utf-8") as f:
+    with open(ROOT / "src" / "persado_benchmark" / "worked_example.csv", encoding="utf-8") as f:
         for r in csv.DictReader(f):
             out.append({"campaign": r["Campaign"], "message": r["Marketing message"],
                         "clicks": float(r["Unique clicks"]),

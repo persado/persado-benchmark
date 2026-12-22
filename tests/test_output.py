@@ -351,7 +351,7 @@ class Spreadsheets(unittest.TestCase):
     def test_a_filled_workbook_reads_back_to_the_workbooks_own_numbers(self):
         """Fill the worked example's runs through the scored copy, read it back
         with --scorer workbook: the headline must be the workbook's."""
-        with open(ROOT / "examples" / "worked_example.csv", encoding="utf-8") as f:
+        with open(ROOT / "src" / "persado_benchmark" / "worked_example.csv", encoding="utf-8") as f:
             rows = list(csv.DictReader(f))
         runs = {r["Marketing message"]: float(r["Run 1"]) for r in rows}
         scorer = tmpdir() / "worked.py"
