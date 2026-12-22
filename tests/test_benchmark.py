@@ -437,6 +437,21 @@ class Protocol(unittest.TestCase):
         self.assertIn("campaigns, messages and volumes are invented", report)
         self.assertTrue(Path(tmp, "worked_example.csv").is_file())
 
+    def test_top_k_says_how_many_tests_it_rests_on(self):
+        """Top-2 is scored only on tests with more than two messages. The demo
+        printed 100.0% for every model on three such tests, with the count only
+        in a note: the figure must carry its count, and below the workbook's
+        threshold read "too few", as the gap rows do."""
+        from persado_benchmark.report import _topk
+        self.assertEqual(_topk(1.0, 3), "too few (3)")
+        self.assertEqual(_topk(0.75, 12), "75.0% of 12")
+        self.assertEqual(_topk(None, 0), "n/a")
+        tmp = tempfile.mkdtemp()
+        self.assertEqual(main(["demo", "--bootstrap", "0", "--out", tmp]), 0)
+        report = Path(tmp, "report.md").read_text()
+        self.assertEqual(report.count("| too few (3) |"), 3)
+        self.assertNotIn("100.0% |", report.split("NOTHING FILTERED")[1].split("\n\n")[1])
+
     def test_the_worked_example_ships_with_the_package(self):
         """`pip install` carries the package only, so the demo's data has to
         be inside it, not in examples/."""

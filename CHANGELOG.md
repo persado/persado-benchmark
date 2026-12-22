@@ -4,6 +4,14 @@ Each version's changes, newest first. Versions follow
 [semantic versioning](https://semver.org): while the version is 0.x, the
 middle number goes up for any change in what a run does or reports.
 
+## 0.10.2
+
+- The detail table's Top-2 (Top-k) column says how many tests it rests on,
+  "100.0% of 12", and reads *too few (n)* below 5 tests, as the gap rows do.
+  It is scored only on tests with more than k messages, which in an A/B book
+  can be a handful: the demo printed 100.0% for all three models on 3 tests,
+  where guessing gets 66.7%, and the count was only in a note further down.
+
 ## 0.10.1
 
 - `demo` runs the workbook's worked example and prints what Excel shows on

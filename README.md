@@ -115,10 +115,10 @@ HEADLINE (same rules as Persado's model-evaluation workbook)
   Chance of guessing 48 or more of 60 winners: p < 0.001
 
 ALL 70 TESTS, NOTHING FILTERED
-                      Winner accuracy  Pairwise   Top-2  Lift captured  Rank correlation
-  Persado          80.7% [71.4, 88.6]     80.7%  100.0%            56%              0.65
-  Opus 5.5         58.6% [47.9, 69.3]     59.5%  100.0%             7%              0.20
-  Astra 6.2        47.1% [35.7, 59.3]     49.5%  100.0%            -4%              0.07
+                      Winner accuracy  Pairwise        Top-2  Lift captured  Rank correlation
+  Persado          80.7% [71.4, 88.6]     80.7%  too few (3)            56%              0.65
+  Opus 5.5         58.6% [47.9, 69.3]     59.5%  too few (3)             7%              0.20
+  Astra 6.2        47.1% [35.7, 59.3]     49.5%  too few (3)            -4%              0.07
   …
 ```
 

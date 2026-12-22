@@ -21,8 +21,8 @@
 
 |  | Winner accuracy | Pairwise | Top-2 | Lift captured | Rank correlation |
 |---|---|---|---|---|---|
-| model_score | 50.0% [16.7, 83.3] | 55.6% | 0.0% | 45% | -0.11 |
-| Random baseline | 47.2% | 50.0% | 66.7% | 0% | 0.00 |
+| model_score | 50.0% [16.7, 83.3] | 55.6% | too few (1) | 45% | -0.11 |
+| Random baseline | 47.2% | 50.0% |  | 0% | 0.00 |
 
 - model_score calls the winner by score gap: 20 or less 50.0% of 6 · 21 to 35 n/a · over 35 n/a
 
@@ -35,6 +35,6 @@
 - Every scorer gave one score per message, so neither stability row can be measured: one run cannot disagree with itself. A scorer that can answer differently each time (Persado, an LLM) is run --runs times, 5 by default, as in the workbook.
 - Rank correlation (a detail metric): Spearman, ranks centred within each test and pooled across tests — -0.11 is inverted (strong ≥0.7 · moderate ≥0.4 · weak ≥0 · inverted <0).
 - Brackets are 95% bootstrap confidence intervals over tests.
-- Top-2 uses the 1 test with more than 2 messages. Lift captured: share of the gap between picking at random and always picking the winner.
+- Top-2 uses the 1 test with more than 2 messages; below 5 it reads "too few". Lift captured: share of the gap between picking at random and always picking the winner.
 - Random baseline: what guessing scores on these exact tests (below 50% when tests have more than two messages).
 - Only 6 tests could be judged. Read the interval rather than the point estimate; about 50 A/B tests is a good starting set.

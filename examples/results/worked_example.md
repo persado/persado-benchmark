@@ -23,10 +23,10 @@
 
 |  | Winner accuracy | Pairwise | Top-2 | Lift captured | Rank correlation |
 |---|---|---|---|---|---|
-| Persado | 80.7% [71.4, 88.6] | 80.7% | 100.0% | 56% | 0.65 |
-| Opus 5.5 | 58.6% [47.9, 69.3] | 59.5% | 100.0% | 7% | 0.20 |
-| Astra 6.2 | 47.1% [35.7, 59.3] | 49.5% | 100.0% | -4% | 0.07 |
-| Random baseline | 49.3% | 50.0% | 66.7% | 0% | 0.00 |
+| Persado | 80.7% [71.4, 88.6] | 80.7% | too few (3) | 56% | 0.65 |
+| Opus 5.5 | 58.6% [47.9, 69.3] | 59.5% | too few (3) | 7% | 0.20 |
+| Astra 6.2 | 47.1% [35.7, 59.3] | 49.5% | too few (3) | -4% | 0.07 |
+| Random baseline | 49.3% | 50.0% |  | 0% | 0.00 |
 
 - Persado calls the winner by score gap: 20 or less 73.0% of 37 · 21 to 35 83.3% of 6 · over 35 94.1% of 17
 - Opus 5.5 calls the winner by score gap: 20 or less 58.6% of 59 · 21 to 35 0.0% of 1 · over 35 n/a
@@ -41,5 +41,5 @@
 - Disagreed with itself on the winner: the share of tests whose runs did not all pick the same message, over tests with two or more scored messages, judged or not. Same message, different score: the share of messages not scored identically by every run. A deterministic scorer reads zero on both. Neither discounts calls the winner, which already charges a swinging test for every run it got wrong.
 - Rank correlation (a detail metric): Spearman, ranks centred within each test and pooled across tests — 0.65 is moderate (strong ≥0.7 · moderate ≥0.4 · weak ≥0 · inverted <0).
 - Brackets are 95% bootstrap confidence intervals over tests.
-- Top-2 uses the 3 tests with more than 2 messages. Lift captured: share of the gap between picking at random and always picking the winner.
+- Top-2 uses the 3 tests with more than 2 messages; below 5 it reads "too few". Lift captured: share of the gap between picking at random and always picking the winner.
 - Random baseline: what guessing scores on these exact tests (below 50% when tests have more than two messages).

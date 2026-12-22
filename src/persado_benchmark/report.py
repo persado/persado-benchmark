@@ -73,6 +73,18 @@ def _judged(s: dict, key: str, n: int, ci: bool = False, few: bool = True) -> st
     return v if ci else f"{v} of {n:,}"
 
 
+def _topk(value: Optional[float], n: int) -> str:
+    """Top-k with the number of tests it rests on. It is scored only on tests
+    with more than k messages, which in an A/B book can be a handful: 100% on
+    three tests is next to nothing, so the count sits next to the figure, and
+    below the workbook's threshold the figure is not printed at all."""
+    if not n or value is None:
+        return "n/a"
+    if n < TOO_FEW:
+        return f"too few ({n})"
+    return f"{_pct(value)} of {n:,}"
+
+
 def _table(rows: List[List[str]], markdown: bool) -> List[str]:
     if markdown:
         return ["", "| " + " | ".join(rows[0]) + " |", "|" + "---|" * len(rows[0])] + \
@@ -165,10 +177,12 @@ def render(result: dict, meta: dict, markdown: bool = False) -> str:
     for name, s2 in scorers.items():
         rows.append([name, _ci(s2["winner_accuracy"], _pct),
                      _pct(s2["pairwise_accuracy"]["value"]),
-                     _pct(s2["topk_accuracy"]["value"]), _pct(s2["lift_captured"]["value"], 0),
+                     _topk(s2["topk_accuracy"]["value"], s2["n_topk"]),
+                     _pct(s2["lift_captured"]["value"], 0),
                      _num(s2["rank_correlation"]["value"])])
     rows.append(["Random baseline", _pct(chance["winner_accuracy"]),
-                 _pct(chance["pairwise_accuracy"]), _pct(chance["topk_accuracy"]),
+                 _pct(chance["pairwise_accuracy"]),
+                 _pct(chance["topk_accuracy"]) if s["n_topk"] >= TOO_FEW else "",
                  _pct(chance["lift_captured"], 0), _num(chance["rank_correlation"])])
     L += _table(rows, markdown) + [""]
     for name, s2 in scorers.items():
@@ -203,7 +217,7 @@ def render(result: dict, meta: dict, markdown: bool = False) -> str:
         "and pooled across tests" + _band(s["rank_correlation"]["value"]) + ".",
         "Brackets are 95% bootstrap confidence intervals over tests.",
         f"Top-{k} uses the {s['n_topk']:,} test{'' if s['n_topk'] == 1 else 's'} with more "
-        f"than {k} messages. Lift captured: "
+        f"than {k} messages; below {TOO_FEW} it reads \"too few\". Lift captured: "
         "share of the gap between picking at random and always picking the winner.",
         "Random baseline: what guessing scores on these exact tests (below 50% when tests "
         "have more than two messages).",
